@@ -708,5 +708,36 @@
       }
     ]
   },
-  "verdict": "PASS"
+  "verdict": "PASS",
+  "economics": {
+    "measured_payload_bytes": 679182336,
+    "measured_saved_tokens": 12544,
+    "measured_shards_count": 3,
+    "measured_save_ms_total": 3200.334,
+    "measured_load_ms_total": 98.172,
+    "measured_save_throughput_mb_s": 212.22,
+    "measured_load_throughput_mb_s": 6918.29,
+    "load_to_save_throughput_ratio_x": 32.6,
+    "measured_arm_a_prefill_tokens_per_s": 25619.68,
+    "estimated_recompute_time_for_saved_tokens_s": 0.4896,
+    "save_vs_recompute_slowdown_x": 6.54,
+    "foreground_cold_ttft_store_tax_ms": 166.42,
+    "warm_restore_ttft_saving_vs_native_ms": 61.56,
+    "warm_restores_to_amortize_total_save_time_single_prompt": 51.99,
+    "warm_restores_to_amortize_total_save_time_3prompt_cycles": 17.33,
+    "warm_restores_to_amortize_foreground_ttft_tax_only": 2.7,
+    "ship_verdict_current_save_path": "DO NOT SHIP for low-reuse (<52 single-prompt restores by total write work) or short-context (4k) workloads. Current save path (212.22 MB/s, 3.200 s for 679.18 MB) is 6.54x slower than recomputing 12,544 tokens (0.490 s at 25,620 tok/s) and adds +166.42 ms foreground TTFT tax on cold store. Viable today only for high-reuse static prefixes (>=52 reuses across restarts/replicas) or long contexts where quadratic prefill dominates.",
+    "root_causes_in_code": [
+      "Triple host-RAM copy + 47 synchronous CUDA stream stalls on forward path: adapters/vllm/cowrie_kv_connector.py (save_kv_layer lines 981-1001 calls .contiguous().cpu() per layer; wait_for_save lines 1056-1058 calls torch.stack() then .numpy().tobytes(), copying 226 MB three times despite cowrie.save_statepage already accepting zero-copy C-contiguous memoryview).",
+      "Per-shard f.sync_all() + parent directory fsync in crates/cowrie-core/src/shard.rs (lines 705, 720-723) over Colab overlayfs, capping write throughput at ~212 MB/s while MappedStatePageView reads from page cache at 6,918 MB/s.",
+      "Single-threaded per-request serialization instead of batched pinned DMA + overlapped 4 MiB parallel SHA-NI Merkle hashing."
+    ],
+    "required_improvements_for_2_to_3_reuse_breakeven": {
+      "target_foreground_store_tax_ms": "<= 15 ms (pinned pre-allocated slab + async non_blocking D2H on dedicated CUDA copy stream, 1 event sync in wait_for_save instead of 47 stream stalls)",
+      "eliminate_cpu_copies": "Write each layer directly into a pre-allocated pinned slab[layer_idx] and pass memoryview(slab.view(uint8).numpy()) to cowrie.save_statepage (eliminates torch.stack + .tobytes(), saving 2 x 226 MB RAM copies per shard)",
+      "volatile_cache_durability_mode": "Add opt-in durable=False (atomic temp-file + rename without per-shard f.sync_all()/dir fsync) for reconstructible KV caches where power-loss miss simply recomputes safely",
+      "overlapped_hashing_and_io": "Pipeline 4 MiB parallel SHA-NI Merkle hashing across layers as pinned chunks arrive, or batch writes across requests on local NVMe",
+      "projected_post_fix_target": "3,000-6,000 MB/s save (~110-225 ms total for 679 MB) and <=15 ms foreground TTFT tax -> total write amortization drops from ~52 restores to ~2-3 warm restores (and <=1 restore on foreground TTFT)."
+    }
+  }
 }

@@ -35,7 +35,7 @@ Every profile runs the **exact same benchmark configuration** (`max_model_len=81
 > - **GLM-4.7-Flash provenance:** `cyankiwi/GLM-4.7-Flash-AWQ-4bit` is a **community 4-bit AWQ quantization**, not an official Z.ai (`zai-org`) build. The official `zai-org/GLM-4.7-Flash` checkpoint is **BF16-only (`~62 GB` / `~57.7 GiB`)** and is therefore excluded from runnable Colab profiles.
 > - **Inkling-2-Mini quantization:** `thinkingmachines/Inkling-2-Mini` ships already quantized (mixed `U8`/`F8_E4M3` with only `1.9B` params in `BF16`). Load it natively with `dtype="auto"` and `quantization=None` — **do not re-quantize or convert**.
 > - **Hardware FP8 gate (`sm_89+`):** Profiles 1–3 (`qwen3.8-27b-fp8`, `qwen3.6-27b-fp8`, `inkling-2-mini`) require native FP8 hardware (`sm_89+`: Hopper H100 `sm_90` or Blackwell RTX PRO 6000 `sm_120`); Cell 4 rejects older GPUs (`T4 sm_75`, `A100 sm_80`) before download.
-> - **Hybrid / MLA KV cache gate (live-verified on vLLM `0.34.0`):** `GLM-4.7-Flash` uses Multi-head Latent Attention (MLA) and is **live-verified PASS** on RTX PRO 6000 Blackwell (`vLLM 0.34.0`, 64/64 greedy parity). By contrast, `Qwen/Qwen3.8-27B-FP8` (`Qwen3_5ForConditionalGeneration`: 48 Gated Delta Net `linear_attention` layers + 16 `full_attention` layers) allocates a hybrid recurrent `MambaSpec` state tensor of shape `(1017, 4, 832, 512)` and hits `CowrieKVConnectorV1`'s **explicit fail-closed gate** (`ValueError` at `register_kv_caches` / `_detect_kv_layout`). See §5.1 below for the design decision.
+> - **Hybrid / MLA KV cache gate (live-verified on RTX PRO 6000 Blackwell):** `GLM-4.7-Flash-AWQ` uses single-group Multi-head Latent Attention (MLA) and is **live-verified paired A/B PASS** (`vLLM 0.34.0`, `1.607×` post-restart TTFT vs native, `64/64` greedy parity). By contrast, all three hybrid models hit `CowrieKVConnectorV1`'s **intentional `VLLM_LAYOUT_VER=3` fail-closed gate** (not Cowrie defects — see §5.1): `Qwen/Qwen3.6-27B-FP8` & `Qwen/Qwen3.8-27B-FP8` (`Qwen3_5ForConditionalGeneration`, `4` groups / `64` tensors: `48` `MambaSpec` `(1017, 1, 1, 3207168)` `uint8` + `16` `FullAttentionSpec` `(1017, 4, 832, 512)` `bf16`), and `thinkingmachines/Inkling-2-Mini` (`Inkling2LoopForConditionalGeneration`, requires `vLLM >= 0.35.0`/nightly, `12` groups / `96` tensors: `48` `conv_state` `(31232, 8, 16, 1024)` `bf16` + `48` SWA/Full `attn` `(31232, 8, 64, 256)` `bf16`).
 
 ### B. Excluded / Post-EIN Multi-GPU Targets (**NOT** Colab Profiles)
 
@@ -56,7 +56,7 @@ Burn rates come from the late-2026 Google AI Ultra resource audit (`2026-11-ultr
 | Colab Ultra Profile | GPU / Arch / VRAM | Burn Rate (Est.) | Active Colab Models | Est. Wall Time (Fresh VM, 1 Profile) | Est. Cost per Profile (CU) | Share of 2,000 CU/mo Pool |
 |---|---|---:|---|---:|---:|---:|
 | **Primary** | NVIDIA **H100 80GB** HBM3 (`sm_90`) | `~18.0 CU/hr` | All 4 quantized profiles (`qwen3.8-27b-fp8` default) — **not measured** | `8 – 15 min` | **`2.4 – 4.5 CU`** | `0.12% – 0.23%` |
-| **Blackwell Variant** | NVIDIA **RTX PRO 6000 Blackwell 96GB** (`sm_120`, G4) | `~8.9 CU/hr` | `glm-4.7-flash-awq` **VERIFIED PAIRED A/B PASS**; `qwen3.8-27b-fp8` **FAIL-CLOSED (hybrid GDN)**; others **not measured** | `8 – 15 min` fresh (`~2.5 min` warm A/B) | **`1.2 – 2.2 CU`** fresh (`~0.37 CU` warm A/B) | `0.06% – 0.11%` |
+| **Blackwell Variant** | NVIDIA **RTX PRO 6000 Blackwell 96GB** (`sm_120`, G4) | `~8.9 CU/hr` | `glm-4.7-flash-awq` **VERIFIED PAIRED A/B PASS**; `qwen3.8-27b-fp8`, `qwen3.6-27b-fp8`, `inkling-2-mini` **PROBED — FAIL-CLOSED (`layout_ver=3` gate)** | `8 – 15 min` fresh (`~2.5 min` warm A/B) | **`1.2 – 2.2 CU`** fresh (`~0.37 CU` warm A/B) | `0.06% – 0.11%` |
 
 ### Estimated Phase Breakdown (Fresh Colab VM, 1 Profile)
 1. `pip install -U vllm>=0.15.0` + minimal `rustup` + `cowrie-ai` Rust release build: **~3–6 min** (`0–1 min` on subsequent profiles in the same VM).
@@ -84,10 +84,11 @@ Burn rates come from the late-2026 Google AI Ultra resource audit (`2026-11-ultr
 
 ---
 
-## 5. Measurement Status — Paired A/B (Live RTX PRO 6000 Blackwell + Local)
+## 5. Measurement Status — Paired A/B & Roster KV Probes (Live RTX PRO 6000 Blackwell + Local)
 
-**Verified Paired A/B Receipt (NVIDIA RTX PRO 6000 Blackwell `95.59 GiB`, `sm_120`, vLLM `0.34.0`, `max_model_len=8192`, `gpu_memory_utilization=0.90`, `seed=42`, `enforce_eager=True`):** [`receipts/receipt_exp04_rtx_pro_6000_blackwell_glm47_awq_2026-11-28.json`](../receipts/receipt_exp04_rtx_pro_6000_blackwell_glm47_awq_2026-11-28.json).  
-All H100 80GB metrics, `qwen3.6-27b-fp8`, and `inkling-2-mini` remain **`not measured`**.
+**Verified Paired A/B Receipt (`glm-4.7-flash-awq`, NVIDIA RTX PRO 6000 Blackwell `95.59 GiB`, `sm_120`, vLLM `0.34.0`, `max_model_len=8192`, `gpu_memory_utilization=0.90`, `seed=42`, `enforce_eager=True`):** [`receipts/receipt_exp04_rtx_pro_6000_blackwell_glm47_awq_2026-11-28.json`](../receipts/receipt_exp04_rtx_pro_6000_blackwell_glm47_awq_2026-11-28.json).  
+**Empirical Roster KV-Group & Tensor-Shape Probe Receipt (`qwen3.6-27b-fp8`, `inkling-2-mini`, `qwen3.8-27b-fp8`, `glm-4.7-flash-awq`):** [`receipts/receipt_exp04_roster_kv_probes_blackwell_2026-11-28.json`](../receipts/receipt_exp04_roster_kv_probes_blackwell_2026-11-28.json).  
+All **H100 80GB** metrics remain **`not measured`**; paired A/B latency metrics for `qwen3.8-27b-fp8`, `qwen3.6-27b-fp8`, and `inkling-2-mini` remain **`not measured`** because all three hit the intentional `VLLM_LAYOUT_VER=3` fail-closed gate (§5.1).
 
 ### Paired A/B Comparison: `cyankiwi/GLM-4.7-Flash-AWQ-4bit` (`Cowrie` vs `Native Prefix Cache`, Across OS Process Restart)
 
@@ -115,28 +116,79 @@ All H100 80GB metrics, `qwen3.6-27b-fp8`, and `inkling-2-mini` remain **`not mea
 | `state_shards_count` / `state_shards_total_bytes` / `hmac_sha256_verified` | `0` / `0 B` / `false` | **`3`** / **`679,248,154 B`** / **`true`** | `+3` / `+647.8 MiB` | — |
 | `SupportsHMA` & connector counters (Store / Restore) | `instance_count=0`, all counters `0` | `all_supports_hma=true`, `request_finished_all_groups_calls=5/4`; Store: `saves_completed=3`, `saved_tokens=12,544`, `saved_bytes=679,182,336`, `save_kv_layer_calls=141`, `save_ms_total=3,200.334 ms`, `saves_failed=0`; Restore: `scheduler_hits=3`, `start_load_kv_calls=3`, `loads_completed=3`, `loaded_tokens=12,544`, `loaded_bytes=679,182,336`, `load_ms_total=98.172 ms`, `loads_failed=0` | — | — |
 
-### Roster Status Matrix
+### Roster Status Matrix (All 4 Models Probed on RTX PRO 6000 Blackwell; H100 `not measured`)
 
-| Metric | Local Workstation | `qwen3.8-27b-fp8` (Blackwell) | `qwen3.6-27b-fp8` | `inkling-2-mini` | `glm-4.7-flash-awq` (Blackwell paired A/B) |
+| Metric | Local Workstation | `qwen3.8-27b-fp8` (Blackwell) | `qwen3.6-27b-fp8` (Blackwell) | `inkling-2-mini` (Blackwell) | `glm-4.7-flash-awq` (Blackwell paired A/B) |
 |---|---|---|---|---|---|
-| `vLLM 0.15+` live plugin auto-discovery | not measured | verified (`vLLM 0.34.0`) | not measured | not measured | **PASS** (`vLLM 0.34.0`, `auto_registered_via_entry_point=true`) |
-| `SupportsHMA` runtime (`issubclass` + live instances) | mock unit test (`6/6`) | verified (`True`) before KV register | not measured | not measured | **PASS** (`native=True`, `issubclass=True`, `all_supports_hma=True`) |
-| KV cache layout registration | unit-tested (`GQA`, `MLA`, hybrid fail-closed) | **FAIL-CLOSED** (`ValueError`: hybrid `(1017, 4, 832, 512)`) | not measured | not measured | **PASS** (`mla`, 47 layers, `block_size=64`) |
-| Paired A/B post-restart TTFT (`ARM A` → `ARM B`) | not measured | not measured | not measured | not measured | **`162.92 ms` → `101.36 ms` (`1.607×`)** |
-| Paired A/B greedy token parity | unit-tested bit-exact | not measured | not measured | not measured | **PASS (`64/64` in ARM A, ARM B, and cross-arm)** |
+| `vLLM` version & model load | not measured | `vLLM 0.34.0` loaded | `vLLM 0.34.0` loaded (`28.42 GiB`) | `vLLM 0.34.0` unsupported (`inkling2_loop`); **`vLLM 0.34.1rc1.dev331` nightly** loaded (`18.24 GiB`, `language_model_only=True`) | **PASS** (`vLLM 0.34.0`, `17.73 GiB`) |
+| `SupportsHMA` runtime (`issubclass` + live) | mock unit test (`6/6`) | verified (`True`) | verified (`True`) | verified (`True`) | **PASS** (`native=True`, `issubclass=True`, `all_supports_hma=True`) |
+| KV cache groups & registered tensors | unit-tested (`GQA`, `MLA`, hybrid fail-closed) | `4` groups / `64` tensors (same `Qwen3_5` arch) | **`4` groups / `64` tensors** (`48` `MambaSpec` `(1017, 1, 1, 3207168)` `uint8` + `16` `FullAttentionSpec` `(1017, 4, 832, 512)` `bf16`) | **`12` groups / `96` tensors** (`48` `conv_state` `(31232, 8, 16, 1024)` `bf16` + `48` SWA/Full `attn` `(31232, 8, 64, 256)` `bf16`) | **`1` group / `47` tensors** (`mla`, `(19541, 1, 64, 576)` `bf16`, `block_size=64`) |
+| `VLLM_LAYOUT_VER=3` connector verdict | unit-tested | **FAIL-CLOSED (`layout_ver=3` gate)** | **FAIL-CLOSED (`layout_ver=3` gate)** | **FAIL-CLOSED (`layout_ver=3` gate)** | **PASS** |
+| Paired A/B post-restart TTFT (`ARM A` → `ARM B`) | not measured | not measured *(v3 gate)* | not measured *(v3 gate)* | not measured *(v3 gate)* | **`162.92 ms` → `101.36 ms` (`1.607×`)** |
+| Paired A/B greedy token parity | unit-tested bit-exact | not measured *(v3 gate)* | not measured *(v3 gate)* | not measured *(v3 gate)* | **PASS (`64/64` in ARM A, ARM B, and cross-arm)** |
 
-### 5.1 Decision: `Qwen/Qwen3.8-27B-FP8` Explicit Fail-Closed Gate (Hybrid Linear Attention)
+### 5.1 Empirical KV-Cache Group Enumeration & `VLLM_LAYOUT_VER=3` Fail-Closed Gates (Not Cowrie Defects)
 
-Live inspection of `Qwen/Qwen3.8-27B-FP8` (`config.json` and vLLM `0.34.0` KV allocation on `exp04`) established that it uses `Qwen3_5ForConditionalGeneration` with **64 layers = 48 `linear_attention` (Gated Delta Net: `16` K heads, `48` V heads, `128` head dim, conv kernel `4`) + 16 `full_attention` (`full_attention_interval=4`)**. vLLM `0.34.0` allocates a hybrid recurrent `MambaSpec` state tensor with shape `(1017, 4, 832, 512)`.
+Every hybrid model in the roster was brought up on live RTX PRO 6000 Blackwell (`sm_120`) silicon until vLLM allocated its real GPU KV cache tensors and passed them into `register_kv_caches` (verbatim dumps in [`receipts/receipt_exp04_roster_kv_probes_blackwell_2026-11-28.json`](../receipts/receipt_exp04_roster_kv_probes_blackwell_2026-11-28.json)):
 
-**Architectural decision:** Keep `CowrieKVConnectorV1` **explicitly fail-closed** on hybrid recurrent/Mamba KV tensors in `VLLM_LAYOUT_VER = 3` (`register_kv_caches` and `_detect_kv_layout` raise `ValueError` immediately rather than silently skipping recurrent layers or writing corrupt KV pages). Correct persistence of GDN/Mamba hybrid state requires:
-1. Heterogeneous multi-group `block_ids[group_idx]` tracking per KV cache group (currently `layout_ver=3` persists a single homogeneous attention block sequence),
-2. `mamba_cache_mode="align"` checkpoint semantics (saving/restoring both conv1d and SSM recurrent state tensors per aligned boundary rather than per-token slices), and
-3. A dedicated wire-format bump (`VLLM_LAYOUT_VER = 4`) with unit and live parity verification.
+#### A. `Qwen/Qwen3.6-27B-FP8` (and `Qwen/Qwen3.8-27B-FP8`) — `Qwen3_5ForConditionalGeneration` (`vLLM 0.34.0`)
+- **Weights loaded:** `28.42 GiB` (`FP8`), `num_blocks = 1,017`, `block_size = 832`, `mamba_cache_mode = "align"`, `page_size_bytes = 3,407,872 B` (`3.25 MiB` per block per layer), `64` tensors across **`4` KV cache groups**:
 
-`Qwen/Qwen3.8-27B-FP8` stays in the notebook's owner-selected roster as an explicit fail-closed gate until `VLLM_LAYOUT_VER = 4` implements `MambaSpec` multi-group checkpointing. `Qwen/Qwen3.6-27B-FP8` is **not measured** and will trigger the same fail-closed gate if its checkpoint uses the same `Qwen3_5ForConditionalGeneration` hybrid linear-attention architecture.
+| Group(s) | Layers | vLLM Spec Class | Exact GPU Tensor Shape | Dtype | Stride | Active / Page Bytes per Block | `layout_ver=3` Result |
+|---|---:|---|---|---|---|---:|---|
+| Groups `0, 1, 2` | `48` (`layers.{0,1,2,4,5,6,...}.linear_attn`) | `MambaSpec` (`GDN_ATTN`, `mamba_cache_mode="align"`, sub-shapes `[[3, 10240], [48, 128, 128]]`, sub-dtypes `[bf16, fp32]`) | **`(1017, 1, 1, 3207168)`** | `torch.uint8` | `(3407872, 3207168, 3207168, 1)` | `3,207,168 B` active (`+6.26%` pad → `3,407,872 B`) | **FAIL-CLOSED (`ValueError`, layout-v3 gate)** |
+| Group `3` | `16` (`layers.{3,7,11,...,63}.self_attn.attn`) | `FullAttentionSpec` (`block_size=832`, `num_kv_heads=4`, `head_size=256`, `dcp_sharded=True`) | **`(1017, 4, 832, 512)`** | `torch.bfloat16` | `(1703936, 512, 2048, 1)` | `3,407,872 B` (`4 × 832 × 512 × 2 B`) | **FAIL-CLOSED (`ValueError`, layout-v3 gate)** |
 
-### 5.2 vLLM `0.34.0` Portable Connector Fixes (Verified Against Installed vLLM Source)
+- **Why `VLLM_LAYOUT_VER=3` cannot page it:** (1) `4` heterogeneous groups (`3 × MambaSpec` + `1 × FullAttentionSpec`) require per-group `block_ids[g]` tracking; (2) `MambaSpec` packs mixed BF16 conv `[3, 10240]` (`61,440 B`) + FP32 SSM `[48, 128, 128]` (`3,145,728 B`) into a strided `uint8` slab (`stride=3,407,872 B`) checkpointed at `mamba_cache_mode="align"` boundaries rather than per-token slices; (3) Group 3 uses vLLM `0.34+` `LBNHC` folded-KV GQA `(B, num_kv_heads=4, block_size=832, 2*head_dim=512)` rather than a separate `2` axis.
+
+#### B. `thinkingmachines/Inkling-2-Mini` — `Inkling2LoopForConditionalGeneration` (`modelopt NVFP4/MXFP8`)
+- **Stable `vLLM 0.34.0` + `transformers 5.22.1`:** Does **not** recognize `model_type="inkling2_loop"` / `Inkling2LoopForConditionalGeneration` (vLLM `0.34.0` only ships v1 `InklingForConditionalGeneration`). Official vLLM recipe requires `vLLM >= 0.35.0` (nightly).
+- **Live probe on `vLLM 0.34.1rc1.dev331+g63bcaee47` nightly (`language_model_only=True`; note full multimodal warmup hit `cudaErrorUnsupportedPtxVersion` in `vision.py` FA2 due to nightly `cu132` PTX vs Colab driver `580.82.07` CUDA `13.0`):**
+  - **Weights loaded:** `18.24 GiB`, `num_blocks = 31,232`, `cache_block_size = 16`, `page_size_bytes = 262,144 B` (`256 KiB` per block per layer), **`96` registered GPU tensors across `12` KV cache groups** (reflecting 24 physical layers with a 3-pass looped core `layers 6..17` exposed as base / `.pass1` / `.pass2` → 48 logical layers):
+
+| Group(s) | Layers | Logical Role | Exact GPU Tensor Shape | Dtype | Stride | Effective Block Size / Page Bytes | `layout_ver=3` Result |
+|---|---:|---|---|---|---|---:|---|
+| Groups `0..5` (`6 × 8`) | `48` (`model.layers.*.conv_state{,.pass1,.pass2}`) | Short-conv recurrent state (`sconv_kernel_size=4`, 3 loop passes) | **`(31232, 8, 16, 1024)`** | `torch.bfloat16` | `(131072, 1024, 8192, 1)` | `block_size=16` / `262,144 B` | **FAIL-CLOSED (`ValueError`, layout-v3 gate)** |
+| Groups `6..10` (`5 × 8`) | `40` (`model.layers.*.attn{,.pass1,.pass2}`, local ids) | Local Sliding-Window Attention (`sliding_window_size=1024`, 8 KV heads, `head_dim=128`) | **`(31232, 8, 64, 256)`** | `torch.bfloat16` | `(131072, 256, 2048, 1)` | `block_size=64` / `262,144 B` | **FAIL-CLOSED (`ValueError`, layout-v3 gate)** |
+| Group `11` (`1 × 8`) | `8` (`layers.{5,11,17,23}.attn{,.pass1,.pass2}`) | Global Full Attention (`8` KV heads, `head_dim=128`, `d_rel=16`) | **`(31232, 8, 64, 256)`** | `torch.bfloat16` | `(131072, 256, 2048, 1)` | `block_size=64` / `262,144 B` | **FAIL-CLOSED (`ValueError`, layout-v3 gate)** |
+
+- **Why `VLLM_LAYOUT_VER=3` cannot page it:** (1) `12` heterogeneous groups across virtual loop-pass layer names (`.pass1`, `.pass2`); (2) mixed per-group block sizes (`16` for `conv_state` vs `64` for `attn`) sharing `256 KiB` pages; (3) `48` short-convolution recurrent state caches `(31232, 8, 16, 1024)`; (4) sliding-window eviction (`sliding_window=1024`, max `16` active tail blocks) on 40 SWA layers alongside full-context KV on 8 global layers; (5) `LBNHC` folded-KV GQA `(31232, 8, 64, 256)`.
+
+#### C. Concrete `VLLM_LAYOUT_VER=4` Specification
+All three gated models (`Qwen3.8`, `Qwen3.6`, `Inkling-2-Mini`) are cleanly unblocked by a single unified `VLLM_LAYOUT_VER=4` wire format:
+1. **Multi-group `block_ids[group_idx]` tracking** across arbitrary `kv_cache_groups` (including looped virtual layer names `.pass1`/`.pass2`).
+2. **Per-group page/block-size & stride accounting** (e.g., `block_size=16` vs `64` on `Inkling-2-Mini`, `block_size=832` and padded `3,407,872 B` stride vs `3,207,168 B` active slice on `Qwen3.6`/`Qwen3.8`, and `sliding_window` tail-only persistence for SWA groups).
+3. **`MambaSpec` (`mamba_cache_mode="align"`) & `conv_state` recurrent checkpoint persistence** storing fixed-size packed recurrent state per aligned prefix boundary instead of per-token slices.
+4. **vLLM `0.34+` `LBNHC` folded-KV GQA layout** `(B, num_kv_heads, block_size, 2 * head_dim)` alongside existing `(2, B, N, ...)`, `(B, 2, N, ...)`, and MLA `(B, 1, N, C)`/`(B, N, C)`.
+
+### 5.2 Save-vs-Recompute Economics & Per-Model Shipping Verdict
+
+Measured directly from [`receipts/receipt_exp04_rtx_pro_6000_blackwell_glm47_awq_2026-11-28.json`](../receipts/receipt_exp04_rtx_pro_6000_blackwell_glm47_awq_2026-11-28.json) (`cyankiwi/GLM-4.7-Flash-AWQ-4bit`, `12,544` cached tokens across `3` shards = `679,182,336 B` payload on RTX PRO 6000 Blackwell):
+
+| Economic Quantity | Measured / Derived Value | Basis |
+|---|---:|---|
+| Measured load throughput (`MappedStatePageView` + H2D) | **`6,918.29 MB/s`** (`98.172 ms` for `679.18 MB`) | `loaded_bytes / load_ms_total` |
+| Measured save throughput (`cowrie.save_statepage`) | **`212.22 MB/s`** (`3,200.334 ms` for `679.18 MB`) | `saved_bytes / save_ms_total` (`32.60×` slower than load) |
+| ARM A plain vLLM cold prefill rate | **`25,619.68 tok/s`** (`4,217` tok in `164.60 ms`) | `prompt_tokens_ttft / cold_ttft_ms` |
+| Time to recompute all `12,544` saved tokens on Blackwell | **`0.490 s`** (`489.62 ms`) | `12,544 / 25,619.68` |
+| **Save time vs recompute time ratio** | **`6.54×` slower to save than to recompute** | `3.2003 s / 0.4896 s` |
+| Warm TTFT saved per single-prompt restore vs ARM A native | **`61.56 ms`** (`162.92 ms → 101.36 ms`, `1.607×`) | `arm_a.warm_ttft_ms - arm_b.warm_ttft_ms` |
+| Foreground cold TTFT write tax (ARM B vs ARM A cold) | **`+166.42 ms`** (`164.60 ms → 331.02 ms`) | `arm_b.cold_ttft_ms - arm_a.cold_ttft_ms` |
+| **Warm restores to amortize total `3.200 s` write time** | **`51.99` (`~52`) single-prompt restores** (`17.33` × 3-prompt cycles) | `3,200.334 ms / 61.56 ms` |
+| Warm restores to amortize foreground TTFT tax only | `2.70` (`~3`) single-prompt restores *(only if background save I/O never stalls/backpressures)* | `166.42 ms / 61.56 ms` |
+
+#### Per-Model Shipping Verdict (Current Save Path)
+- **`cyankiwi/GLM-4.7-Flash-AWQ-4bit`:** **Do NOT ship for low-reuse (`<52` restores by total write work) or short-context (`~4k`) workloads.** The restore path (`6.92 GB/s`, `1.607×` post-restart TTFT vs native, `64/64` parity) works cleanly, but the `212 MB/s` save path is `6.54×` slower than recomputing and adds `+166.42 ms` cold TTFT tax. Today it only pays off for static system prompts / RAG corpora reused `>=52×` across restarts/replicas, or much longer contexts (`32k–128k`) where quadratic prefill outpaces linear D2H/disk writes.
+- **`Qwen/Qwen3.6-27B-FP8` & `Qwen/Qwen3.8-27B-FP8`:** **Not shippable today** (gated at `VLLM_LAYOUT_VER=3`). Even after `layout_ver=4`, a `4,160`-token sequence occupies `~426.6 MB` (`153.9 MB` fixed GDN state + `272.6 MB` across 5 full-attention blocks), which would take `~2.0 s` to save at `212 MB/s` — so the save-path fix is required alongside `layout_ver=4`.
+- **`thinkingmachines/Inkling-2-Mini`:** **Not shippable today** (requires `vLLM >= 0.35.0` + `layout_ver=4` + fast save path). Once those land, its asymptotic long-context KV footprint is highly favorable: only `8` global attention layers grow linearly (`~32.77 KB/token`), while `40` SWA layers cap at `167.77 MB` and `48` `conv_state` layers cap at `12.58 MB`.
+
+#### Concrete Save-Path Engineering Fixes to Reach `2–3` Reuse Break-Even
+Code inspection of [`adapters/vllm/cowrie_kv_connector.py`](../adapters/vllm/cowrie_kv_connector.py) and [`crates/cowrie-core/src/shard.rs`](../crates/cowrie-core/src/shard.rs) identifies three exact bottlenecks causing the `212 MB/s` cap and `+166 ms` cold TTFT tax:
+1. **Eliminate 47 blocking stream syncs + 2 redundant 226 MB host-RAM copies** (`cowrie_kv_connector.py:981-1001, 1056-1058`): Currently `save_kv_layer` allocates a GPU slice and calls synchronous `.contiguous().cpu()` 47 times, then `wait_for_save` copies all 226 MB again in `torch.stack(...).contiguous()` and a **third** time in `.numpy().tobytes()` — even though `cowrie.save_statepage` (`python/cowrie/__init__.py:382-384`) already accepts a zero-copy writable C-contiguous `memoryview`. Pre-allocating one **pinned host slab** `(n_layers, num_tokens, dim)` per store request, copying each layer asynchronously (`non_blocking=True`) on a dedicated CUDA copy stream into `slab[layer_idx]` (1 event sync in `wait_for_save` instead of 47 stream stalls), and passing `memoryview(slab.view(uint8).numpy())` directly to Rust cuts foreground cold TTFT tax from `+166 ms` to `<=15 ms` and removes `452 MB` of CPU `memcpy` per shard.
+2. **Add opt-in non-`fsync` cache durability mode (`durable=False`)** (`crates/cowrie-core/src/shard.rs:705, 720-723`): `save_statepage_atomic_ext` unconditionally invokes `f.sync_all()` + parent directory `fsync` per shard, which caps Colab overlayfs/network disk writes at `~212 MB/s` while reads hit Linux page cache at `6.9 GB/s`. Unlike a WAL, a KV cache is safely reconstructible on power loss — atomic temp-file + `rename` already prevents torn reads without blocking on `fsync`.
+3. **Pipeline parallel 4 MiB SHA-NI Merkle hashing with batched writes:** Overlap `sha256_parallel_merkle` leaf hashing across chunks as pinned layer groups complete and batch multi-request persistence on local NVMe. Together, these changes target **`3,000–6,000 MB/s` save throughput** (`~110–225 ms` total for `679 MB`) and `<=15 ms` foreground TTFT tax, dropping total write amortization from `~52` restores to **`~2–3` warm restores**.
+
+### 5.3 vLLM `0.34.0` Portable Connector Fixes (Verified Against Installed vLLM Source)
 
 All vLLM `0.34.0` fixes in [`adapters/vllm/cowrie_kv_connector.py`](../adapters/vllm/cowrie_kv_connector.py) are guarded by runtime capability rather than version strings so vLLM `0.15+` through `0.34+` remain supported:
 
