@@ -1,0 +1,50 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 192" width="960" height="192" fill="none">
+  <defs>
+    <pattern id="cl-dots" width="20" height="20" patternUnits="userSpaceOnUse">
+      <circle cx="2" cy="2" r="0.9" fill="#111110" opacity="0.09"/>
+    </pattern>
+  </defs>
+  <rect x="0.5" y="0.5" width="959" height="191" rx="6" fill="#f8f7f4" stroke="#d4d1c7"/>
+  <rect x="656" y="1" width="303" height="190" fill="url(#cl-dots)"/>
+  <circle cx="852" cy="96" r="116" stroke="#111110" stroke-opacity="0.08" stroke-width="1"/>
+  <circle cx="852" cy="96" r="72" stroke="#111110" stroke-opacity="0.05" stroke-width="1" stroke-dasharray="3 5"/>
+  <line x1="654" y1="28" x2="654" y2="164" stroke="#d4d1c7" stroke-width="1"/>
+
+  <!-- Geometric Cowrie Aperture Mark -->
+  <g transform="translate(40, 46)">
+    <rect x="0" y="0" width="100" height="100" rx="5" fill="#111312"/>
+    <path d="M88 34V14H14V86H88V66" stroke="#f5f4ef" stroke-width="2.2" stroke-linecap="square"/>
+    <rect x="29" y="23" width="42" height="54" rx="21" stroke="#f5f4ef" stroke-width="2.4"/>
+    <line x1="50" y1="33" x2="50" y2="67" stroke="#34b396" stroke-width="2.2" stroke-linecap="square"/>
+    <line x1="39" y1="41" x2="45" y2="41" stroke="#34b396" stroke-width="2" stroke-linecap="square"/>
+    <line x1="55" y1="41" x2="61" y2="41" stroke="#34b396" stroke-width="2" stroke-linecap="square"/>
+    <line x1="38" y1="50" x2="45" y2="50" stroke="#34b396" stroke-width="2" stroke-linecap="square"/>
+    <line x1="55" y1="50" x2="62" y2="50" stroke="#34b396" stroke-width="2" stroke-linecap="square"/>
+    <line x1="39" y1="59" x2="45" y2="59" stroke="#34b396" stroke-width="2" stroke-linecap="square"/>
+    <line x1="55" y1="59" x2="61" y2="59" stroke="#34b396" stroke-width="2" stroke-linecap="square"/>
+    <rect x="84" y="46" width="8" height="8" fill="#34b396"/>
+  </g>
+
+  <!-- Wordmark & Tagline (safely fits before x=632) -->
+  <text x="164" y="84" fill="#111110" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="38" font-weight="300" letter-spacing="0.06em">COWRIE</text>
+  <rect x="348" y="58" width="144" height="24" rx="3" fill="#e8f2ef" stroke="#0d6b58" stroke-opacity="0.35"/>
+  <text x="420" y="74" text-anchor="middle" fill="#0d6b58" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11.5" font-weight="500" letter-spacing="0.05em">v1.2 · APACHE-2.0</text>
+
+  <text x="164" y="114" fill="#3f3e39" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="14.5" font-weight="400">Binary infrastructure for live AI — canonical wire &amp; 16 KB StatePages.</text>
+  <text x="164" y="140" fill="#77766e" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" letter-spacing="0.05em">OMENWORKS · 0 EXTERNAL CRATES · RUST / C / PYTHON / 80 KiB WASM</text>
+
+  <!-- Measured Readout Column -->
+  <g font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12">
+    <text x="680" y="58" fill="#0d6b58" font-weight="600">−89.1%</text>
+    <text x="752" y="58" fill="#46453f">agent tokens (16/16)</text>
+
+    <text x="680" y="88" fill="#0d6b58" font-weight="600">124.5×</text>
+    <text x="752" y="88" fill="#46453f">SHA-NI state resume</text>
+
+    <text x="680" y="118" fill="#0d6b58" font-weight="600">13.15 µs</text>
+    <text x="752" y="118" fill="#46453f">wire taint gate</text>
+
+    <text x="680" y="148" fill="#0d6b58" font-weight="600">26 / 26</text>
+    <text x="752" y="148" fill="#46453f">Bend 2.0.35 proofs</text>
+  </g>
+</svg>

@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
+  <rect width="64" height="64" rx="8" fill="#111312"/>
+  <rect x="6" y="6" width="52" height="52" rx="4" stroke="rgba(245,244,239,0.22)" stroke-width="1.5"/>
+  <path d="M58 24V10H10V54H58V40" stroke="#f5f4ef" stroke-width="2" stroke-linecap="square"/>
+  <rect x="19" y="15" width="26" height="34" rx="13" stroke="#f5f4ef" stroke-width="2.2"/>
+  <line x1="32" y1="21" x2="32" y2="43" stroke="#34b396" stroke-width="2" stroke-linecap="square"/>
+  <line x1="25.5" y1="26" x2="29" y2="26" stroke="#34b396" stroke-width="1.8" stroke-linecap="square"/>
+  <line x1="35" y1="26" x2="38.5" y2="26" stroke="#34b396" stroke-width="1.8" stroke-linecap="square"/>
+  <line x1="25" y1="32" x2="29" y2="32" stroke="#34b396" stroke-width="1.8" stroke-linecap="square"/>
+  <line x1="35" y1="32" x2="39" y2="32" stroke="#34b396" stroke-width="1.8" stroke-linecap="square"/>
+  <line x1="25.5" y1="38" x2="29" y2="38" stroke="#34b396" stroke-width="1.8" stroke-linecap="square"/>
+  <line x1="35" y1="38" x2="38.5" y2="38" stroke="#34b396" stroke-width="1.8" stroke-linecap="square"/>
+  <rect x="55" y="29" width="6" height="6" fill="#34b396"/>
+</svg>

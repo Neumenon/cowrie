@@ -1,8 +1,33 @@
-# Cowrie (`v1.2.0`)
+<p align="center">
+  <a href="https://omenworks.dev/">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="docs/assets/cowrie-banner-dark.svg">
+      <source media="(prefers-color-scheme: light)" srcset="docs/assets/cowrie-banner-light.svg">
+      <img alt="Cowrie v1.2 — Binary infrastructure for live AI by OmenWorks" src="docs/assets/cowrie-banner-dark.svg" width="100%">
+    </picture>
+  </a>
+</p>
 
-**Drop-in MCP virtualization & taint firewall, vLLM/llama.cpp cross-restart KV offloader, and 16 KB AI binary container.**
+<p align="center">
+  <a href="https://omenworks.dev/"><strong>omenworks.dev</strong></a> &nbsp;&middot;&nbsp;
+  <a href="https://omenworks.dev/benchmarks">Benchmarks &amp; Receipts</a> &nbsp;&middot;&nbsp;
+  <a href="https://omenworks.dev/estimator">Token Estimator</a> &nbsp;&middot;&nbsp;
+  <a href="https://omenworks.dev/log">Engineering Log</a> &nbsp;&middot;&nbsp;
+  <a href="SPEC.md">Wire Spec</a> &nbsp;&middot;&nbsp;
+  <a href="https://www.youtube.com/@omenworksdev">YouTube</a>
+</p>
 
-Wrap any existing MCP server in front of **Claude Code / Cursor**, persist **vLLM V1** KV caches across restarts, or guard **LangGraph / PydanticAI / OpenAI Agents / ComfyUI / Diffusers / Cloudflare Workers / LanceDB** — zero servers, zero migration, zero external Rust crates.
+---
+
+**Training has Parquet and Lance. Static weights have Safetensors and GGUF. Live AI still runs on raw JSON.**
+
+Cowrie (`v1.2.0`, Apache-2.0) is a canonical binary container and zero-dependency runtime for live AI infrastructure. Wrap any existing MCP server in front of **Claude Code / Cursor**, persist **vLLM V1 / `llama.cpp`** KV and hybrid SSM caches across restarts, or guard **LangGraph / PydanticAI / OpenAI Agents / ComfyUI / Diffusers / Cloudflare Workers / LanceDB** — zero servers, zero database migration, zero external Rust crates.
+
+| Stage | Purpose | Standard Formats |
+|---|---|---|
+| **Training & Lakes** | Offline datasets & analytical storage | Lance, Vortex, Nimble, Parquet &amp; Arrow |
+| **Static Weights** | Model checkpoints on disk | Safetensors &amp; GGUF |
+| **Live Runtime** | Agent context, inference state &amp; wire security | **Cowrie** (`COWR` · `CWSP` · `R0–R3` · `0x80` taint) |
 
 > **Package name note:** Install as **`cowrie-ai`** on PyPI and npm (`Neumenon/cowrie`, Apache-2.0). Bare `cowrie` on PyPI belongs to the unrelated SSH/Telnet honeypot.
 
@@ -64,7 +89,7 @@ Multi-layer paged KV blocks persist into `0600`, 16 KB-aligned, HMAC/SHA-NI-auth
 
 ## Drop-In Ecosystem Connectors
 
-Cowrie meets teams inside the Layer 3 engines and frameworks they already run — zero mandatory extra dependencies:
+Cowrie meets teams inside the agent frameworks, inference servers, and pipelines they already run — zero mandatory extra dependencies:
 
 | Ecosystem | Drop-In Entrypoint | What You Get Immediately | Guide / Source |
 |---|---|---|---|
@@ -106,6 +131,8 @@ sealed, mcp_result = query_lancedb_sealed(table, query_vec, query_text="invoice"
 ---
 
 ## Measured Benchmarks (RTX 3090 · Ryzen 7 7700X · NVMe)
+
+Interactive receipts and raw JSON feeds are also published live at [omenworks.dev/benchmarks](https://omenworks.dev/benchmarks) and [omenworks.dev/estimator](https://omenworks.dev/estimator).
 
 | Workload | Cowrie `v1.2.0` | Speedup / Reduction | Receipt |
 |---|---:|---:|---|
@@ -181,3 +208,14 @@ cowrie/
 ├── tests/                       # Golden vectors, independent Python oracle, and ecosystem connector test suite
 └── receipts/                    # Hardware-measured benchmark & verification receipts
 ```
+
+---
+
+## OmenWorks & Related Links
+
+Built by **[Femi Adeniran](https://femiadeniran.com/)** at **[OmenWorks](https://omenworks.dev/)** (`Apache-2.0`).
+
+- **Proof Hub & Estimator:** [omenworks.dev](https://omenworks.dev/) · [omenworks.dev/benchmarks](https://omenworks.dev/benchmarks) · [omenworks.dev/estimator](https://omenworks.dev/estimator) · [omenworks.dev/log](https://omenworks.dev/log)
+- **Visual Essays:** [Mostly Quantized](https://mostlyquantized.com/)
+- **Video:** [YouTube (@omenworksdev)](https://www.youtube.com/@omenworksdev) · [Mostly Quantized Channel](https://www.youtube.com/channel/UCDV-gnv228mmC3_KGSr3KLg)
+- **Models & Social:** [Hugging Face (OmenWorks)](https://huggingface.co/OmenWorks) · [X (@Phenomenon_One)](https://x.com/Phenomenon_One) · `hello@omenworks.dev`
