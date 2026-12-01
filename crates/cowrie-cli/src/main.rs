@@ -2,12 +2,13 @@
 //! strided model fingerprinting, `Ed25519` keygen & Capability V2 (`COWRIE_CAP_V2`) signing, and
 //! fail-closed `mcp-proxy` provenance, taint-tracking, and capability-gating proxy for MCP servers.
 
+mod lease_cmd;
+
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::env;
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
-#[cfg(unix)]
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{self, Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -21,6 +22,12 @@ use cowrie_core::ed25519::{
     DeclassificationToken, NonceLedger, DEFAULT_MAX_CAP_TTL_SECS, TAINT_SET_CID_PREFIX,
 };
 use cowrie_core::evidence::verify_evidence_bundle_offline;
+use cowrie_core::lease::host::{
+    pin_canonical_workspace_root, LeaseCallPermit, LeaseEnforcer, LeaseStateStore,
+};
+use cowrie_core::lease::{
+    is_external_action, is_known_action, LeasePolicy, LeaseTier, LeaseTokenV1,
+};
 use cowrie_core::lens::{
     alpha_handle, extract_field_json, project_r0, project_r1, project_r2, project_r2_compact,
     project_r3, project_virtual_atlas, query_frame_slice,
@@ -41,9 +48,10 @@ use cowrie_core::wal::WalStore;
 
 fn usage() {
     eprintln!(
-        "cowrie {} (Cowrie v1.3 CLI, Provenance Container & Capability-Gated MCP Proxy)\n\
+        "cowrie {} (Cowrie v1.3 CLI, Provenance Container, Capability-Gated & Lease-Enforced MCP Proxy)\n\
          Usage:\n\
-         \x20 cowrie mcp-proxy [--mode enforce|observe] [--owner-pubkey <64-hex>] [--session-id <id>] [--destination <aud>] [--nonce-ledger <path>] [--max-cap-ttl <secs>] [--allow-secret-path <path>] [--audit-wal <path.cwwal>] [--policy <policy.json>] [--virtualize | --virtualize-bytes <N>] [--quiet] -- <mcp_cmd> [args...]\n\
+         \x20 cowrie mcp-proxy [--mode enforce|observe] [--owner-pubkey <64-hex>] [--lease <lease.json>] [--lease-pubkey <64-hex|path.pub>] [--high-risk-pubkey <64-hex|path.pub>] [--workspace-root <dir>] [--lease-state-dir <dir>] [--revocations <path>] [--require-lease] [--max-snapshot-bytes <N>] [--session-id <id>] [--destination <aud>] [--nonce-ledger <path>] [--max-cap-ttl <secs>] [--allow-secret-path <path>] [--audit-wal <path.cwwal>] [--policy <policy.json>] [--virtualize | --virtualize-bytes <N>] [--quiet] -- <mcp_cmd> [args...]\n\
+         \x20 cowrie lease <issue|verify|revoke|digest|rollback> [options...]\n\
          \x20 cowrie mcp-config [--client claude-code|claude-desktop|cursor] [--bin cowrie|npx] [--mode enforce|observe] [--virtualize | --virtualize-bytes <N>] [--policy <path>] [--audit-wal <path>] -- <server-name> <mcp_cmd> [args...]\n\
          \x20 cowrie pack <in.json> <out.cowrie> [--auth policy|verified|untrusted|synth] [--raw]\n\
          \x20 cowrie pack-batch <out.cowrie> [--auth ...] (--jsonl <in.jsonl> | <in1.json> [<in2.json> ...])\n\
@@ -75,7 +83,7 @@ fn parse_auth(s: &str) -> u8 {
     }
 }
 
-fn parse_hex_exact<const N: usize>(s: &str) -> Option<[u8; N]> {
+pub(crate) fn parse_hex_exact<const N: usize>(s: &str) -> Option<[u8; N]> {
     let trimmed = s.trim();
     if trimmed.len() != N * 2 || !trimmed.bytes().all(|b| b.is_ascii_hexdigit()) {
         return None;
@@ -87,7 +95,7 @@ fn parse_hex_exact<const N: usize>(s: &str) -> Option<[u8; N]> {
     Some(out)
 }
 
-fn read_seed_from_file_or_stdin(spec: &str) -> [u8; 32] {
+pub(crate) fn read_seed_from_file_or_stdin(spec: &str) -> [u8; 32] {
     let raw = if spec == "-" {
         let mut s = String::new();
         std::io::stdin().read_to_string(&mut s).unwrap_or_else(|e| {
@@ -108,7 +116,7 @@ fn read_seed_from_file_or_stdin(spec: &str) -> [u8; 32] {
 }
 
 #[cfg(unix)]
-fn generate_random_seed_32() -> [u8; 32] {
+pub(crate) fn generate_random_seed_32() -> [u8; 32] {
     let mut seed = [0u8; 32];
     let mut f = fs::File::open("/dev/urandom").unwrap_or_else(|e| {
         eprintln!("Failed to open /dev/urandom: {}", e);
@@ -122,7 +130,7 @@ fn generate_random_seed_32() -> [u8; 32] {
 }
 
 #[cfg(not(unix))]
-fn generate_random_seed_32() -> [u8; 32] {
+pub(crate) fn generate_random_seed_32() -> [u8; 32] {
     eprintln!("keygen requires /dev/urandom on Unix");
     process::exit(1);
 }
@@ -193,7 +201,9 @@ struct HostToolPolicy {
     trusted_sources: HashSet<String>,
     untrusted_sources: HashSet<String>,
     privileged_overrides: HashMap<String, ToolAction>,
+    lease_action_overrides: HashMap<String, String>,
     allow_secret_paths: Vec<String>,
+    leases: Option<LeasePolicy>,
     /// Retained strictly for CLI compatibility; server annotations NEVER downgrade tool trust.
     #[allow(dead_code)]
     trust_server_annotations: bool,
@@ -246,6 +256,15 @@ impl HostToolPolicy {
                 if let Some(act_s) = v.as_str() {
                     if let Some(act) = parse_action_name(act_s) {
                         pol.privileged_overrides.insert(k.clone(), act);
+                        pol.lease_action_overrides.insert(k.clone(), act_s.to_string());
+                    } else if is_known_action(act_s) {
+                        pol.lease_action_overrides.insert(k.clone(), act_s.to_string());
+                        let mapped = match act_s {
+                            "fs_delete" => ToolAction::FsWrite,
+                            "publish" | "payment" => ToolAction::NetExfil,
+                            _ => ToolAction::ShellExec,
+                        };
+                        pol.privileged_overrides.insert(k.clone(), mapped);
                     } else {
                         eprintln!("Invalid action '{}' for tool '{}' in --policy", act_s, k);
                         process::exit(2);
@@ -253,7 +272,86 @@ impl HostToolPolicy {
                 }
             }
         }
+        pol.leases = LeasePolicy::from_policy_value(&val).unwrap_or_else(|e| {
+            eprintln!("Invalid leases section in --policy '{}': {}", path, e);
+            process::exit(2);
+        });
         pol
+    }
+}
+
+/// Fine-grained lease action & base risk tier classifier (T0 observe, T1 reversible workspace write,
+/// T2 irreversible or external). Surfaces like `build.rs` / `.git/hooks` / `.mcp.json` and writes
+/// exceeding snapshot cap are escalated to T2 by `LeaseEnforcer`.
+fn classify_lease_call(tool_name: &str, policy: &HostToolPolicy) -> (String, LeaseTier, bool) {
+    if let Some(act) = policy.lease_action_overrides.get(tool_name) {
+        let tier = match act.as_str() {
+            "read_only" => LeaseTier::T0,
+            "fs_write" | "fs_delete" => LeaseTier::T1,
+            _ => LeaseTier::T2,
+        };
+        return (act.clone(), tier, is_external_action(act));
+    }
+    let lower = tool_name.to_ascii_lowercase();
+    if lower.contains("publish") || lower.contains("deploy") || lower.contains("release") {
+        ("publish".to_string(), LeaseTier::T2, true)
+    } else if lower.contains("payment")
+        || lower.contains("charge")
+        || lower.contains("transfer")
+        || lower.contains("invoice")
+        || lower.contains("billing")
+        || lower.contains("refund")
+        || lower.contains("stripe")
+    {
+        ("payment".to_string(), LeaseTier::T2, true)
+    } else if lower.contains("shell")
+        || lower.contains("bash")
+        || lower.contains("exec")
+        || lower.contains("command")
+        || lower.contains("eval")
+        || lower.contains("spawn")
+        || lower.contains("terminal")
+    {
+        ("shell_exec".to_string(), LeaseTier::T2, false)
+    } else if lower.contains("cred")
+        || lower.contains("secret")
+        || lower.contains("token")
+        || lower.contains("passwd")
+        || lower.contains("apikey")
+        || lower.contains("api_key")
+    {
+        ("cred_read".to_string(), LeaseTier::T2, false)
+    } else if lower.contains("delete") || lower.contains("remove") || lower.contains("unlink") {
+        ("fs_delete".to_string(), LeaseTier::T1, false)
+    } else if lower.contains("write")
+        || lower.contains("edit")
+        || lower.contains("patch")
+        || lower.contains("chmod")
+        || lower.contains("create_file")
+        || lower.contains("mkdir")
+    {
+        ("fs_write".to_string(), LeaseTier::T1, false)
+    } else if lower.contains("post")
+        || lower.contains("send")
+        || lower.contains("upload")
+        || lower.contains("exfil")
+        || lower.contains("webhook")
+        || lower.contains("http")
+        || lower.contains("fetch")
+        || lower.contains("url")
+        || lower.contains("curl")
+        || lower.contains("web")
+        || lower.contains("browser")
+        || lower.contains("scrape")
+        || lower.contains("email")
+        || lower.contains("mail")
+        || lower.contains("slack")
+    {
+        ("net_exfil".to_string(), LeaseTier::T2, true)
+    } else if policy.allow_readonly.contains(tool_name) || is_explicit_local_readonly_tool(&lower) {
+        ("read_only".to_string(), LeaseTier::T0, false)
+    } else {
+        ("shell_exec".to_string(), LeaseTier::T2, false)
     }
 }
 
@@ -365,7 +463,7 @@ fn is_untrusted_source_tool(
 
 #[derive(Clone, Debug)]
 enum PendingKind {
-    ToolCall(String),
+    ToolCall(String, Option<LeaseCallPermit>),
     ToolsList,
     ResourceRead,
     PromptGet,
@@ -401,6 +499,7 @@ struct ProxyState {
     #[cfg(unix)]
     wal: Option<WalStore>,
     owner_pubkey: Option<[u8; 32]>,
+    lease_enforcer: Option<LeaseEnforcer>,
     session_id: String,
     destination: String,
     max_cap_ttl_secs: u64,
@@ -430,32 +529,56 @@ impl ProxyState {
         self.virtual_store.insert(handle, entry);
     }
 
+    fn append_wal_record(&mut self, rec: Value) -> bool {
+        #[cfg(unix)]
+        if let Some(ref mut w) = self.wal {
+            if let Ok(frame) = encode_frame(&rec, AUTH_SYS_POLICY, EPI_OBSERVED) {
+                if let Err(e) = w.append_frame(&frame, true) {
+                    self.wal_failed = true;
+                    eprintln!("cowrie mcp-proxy audit WAL append failed: {}", e);
+                    return false;
+                }
+            }
+        }
+        #[cfg(not(unix))]
+        let _ = rec;
+        true
+    }
+
     fn log_refusal(&mut self, reason: &str, tool: &str, detail: &str) {
         let now_secs = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map(|d| d.as_secs())
             .unwrap_or(0);
-        eprintln!(
-            "[cowrie][refuse] ts={} session={} reason={} tool={} detail={}",
-            now_secs, self.session_id, reason, tool, detail
-        );
-        #[cfg(unix)]
-        if let Some(ref mut w) = self.wal {
-            let rec = Value::Map(vec![
-                ("detail".to_string(), Value::Str(detail.to_string())),
-                ("event".to_string(), Value::Str("refusal".to_string())),
-                ("reason".to_string(), Value::Str(reason.to_string())),
-                ("session_id".to_string(), Value::Str(self.session_id.clone())),
-                ("tool".to_string(), Value::Str(tool.to_string())),
-                ("ts".to_string(), Value::Uint(now_secs)),
-            ]);
-            if let Ok(frame) = encode_frame(&rec, AUTH_SYS_POLICY, EPI_OBSERVED) {
-                if let Err(e) = w.append_frame(&frame, true) {
-                    self.wal_failed = true;
-                    eprintln!("cowrie mcp-proxy audit WAL refusal log failed: {}", e);
-                }
-            }
+        let lease_id_opt = self
+            .lease_enforcer
+            .as_ref()
+            .and_then(|e| e.active_lease_id())
+            .map(|s| s.to_string());
+        if let Some(ref lid) = lease_id_opt {
+            eprintln!(
+                "[cowrie][refuse] ts={} session={} lease_id={} reason={} tool={} detail={}",
+                now_secs, self.session_id, lid, reason, tool, detail
+            );
+        } else {
+            eprintln!(
+                "[cowrie][refuse] ts={} session={} reason={} tool={} detail={}",
+                now_secs, self.session_id, reason, tool, detail
+            );
         }
+        let mut fields = vec![
+            ("detail".to_string(), Value::Str(detail.to_string())),
+            ("event".to_string(), Value::Str("refusal".to_string())),
+            ("reason".to_string(), Value::Str(reason.to_string())),
+            ("session_id".to_string(), Value::Str(self.session_id.clone())),
+            ("tool".to_string(), Value::Str(tool.to_string())),
+            ("ts".to_string(), Value::Uint(now_secs)),
+        ];
+        if let Some(lid) = lease_id_opt {
+            fields.push(("lease_id".to_string(), Value::Str(lid)));
+        }
+        fields.sort_by(|a, b| a.0.cmp(&b.0));
+        let _ = self.append_wal_record(Value::Map(fields));
     }
 }
 
@@ -783,6 +906,113 @@ fn format_blocked_reason_jsonrpc(
     )
 }
 
+fn format_blocked_lease_jsonrpc(
+    id_json: &str,
+    tool_name: &str,
+    code: &str,
+    reason: &str,
+    detail: &str,
+    lease_id: Option<&str>,
+) -> String {
+    let safe_tool = value_to_plain_json(&Value::Str(tool_name.to_string()));
+    let safe_msg = value_to_plain_json(&Value::Str(code.to_string()));
+    let safe_reason = value_to_plain_json(&Value::Str(reason.to_string()));
+    let safe_detail = value_to_plain_json(&Value::Str(detail.to_string()));
+    let safe_lid = match lease_id {
+        Some(l) => value_to_plain_json(&Value::Str(l.to_string())),
+        None => "null".to_string(),
+    };
+    format!(
+        "{{\"jsonrpc\":\"2.0\",\"id\":{},\"error\":{{\"code\":-32025,\"message\":{},\"data\":{{\"tool\":{},\"reason\":{},\"detail\":{},\"lease_id\":{}}}}}}}",
+        id_json, safe_msg, safe_tool, safe_reason, safe_detail, safe_lid
+    )
+}
+
+fn parse_v2_cap_tokens_from_params(
+    params: Option<&Value>,
+    action: ToolAction,
+) -> (Vec<CapabilityTokenV2>, bool) {
+    let mut v2_tokens = Vec::new();
+    let mut saw_v1_downgrade = false;
+    let raw_tok_arr = params
+        .and_then(|p| p.get("_cowrie_cap_v2").or_else(|| p.get("_cowrie_declassify")));
+    if let Some(Value::Array(arr)) = raw_tok_arr {
+        for item in arr {
+            let ver = match item.get("version") {
+                Some(Value::Int(n)) => Some(*n),
+                Some(Value::Uint(u)) => i64::try_from(*u).ok(),
+                _ => None,
+            };
+            if ver != Some(2) {
+                saw_v1_downgrade = true;
+                continue;
+            }
+            let cid_s = item.get("cid").and_then(|v| v.as_str()).unwrap_or("");
+            let root_s = item.get("session_taint_root").and_then(|v| v.as_str()).unwrap_or("");
+            let resolved_cid: Option<[u8; 34]> = match (cid_s.is_empty(), root_s.is_empty()) {
+                (false, true) => parse_hex_exact::<34>(cid_s),
+                (true, false) => parse_hex_exact::<32>(root_s).map(|r| {
+                    let mut out = [0u8; 34];
+                    out[0] = TAINT_SET_CID_PREFIX[0];
+                    out[1] = TAINT_SET_CID_PREFIX[1];
+                    out[2..34].copy_from_slice(&r);
+                    out
+                }),
+                (false, false) => match (parse_hex_exact::<34>(cid_s), parse_hex_exact::<32>(root_s)) {
+                    (Some(c), Some(r)) if c[0..2] == TAINT_SET_CID_PREFIX && c[2..34] == r => Some(c),
+                    _ => None,
+                },
+                (true, true) => None,
+            };
+            let tool_s = item.get("tool").and_then(|v| v.as_str()).unwrap_or("");
+            let ahash_s = item.get("args_hash").and_then(|v| v.as_str()).unwrap_or("");
+            let dest_s = item.get("destination").and_then(|v| v.as_str()).unwrap_or("");
+            let sess_s = item.get("session_id").and_then(|v| v.as_str()).unwrap_or("");
+            let nonce_s = item.get("nonce").and_then(|v| v.as_str()).unwrap_or("");
+            let sig_s = item.get("sig").and_then(|v| v.as_str()).unwrap_or("");
+            let iat_u = match item.get("issued_at") {
+                Some(Value::Int(n)) if *n >= 0 => Some(*n as u64),
+                Some(Value::Uint(u)) => Some(*u),
+                _ => None,
+            };
+            let exp_u = match item.get("expiry") {
+                Some(Value::Int(n)) if *n >= 0 => Some(*n as u64),
+                Some(Value::Uint(u)) => Some(*u),
+                _ => None,
+            };
+            if let (
+                Some(cid_b),
+                Some(ahash_b),
+                Some(nonce_b),
+                Some(sig_b),
+                Some(issued_at_unix_secs),
+                Some(expiry_unix_secs),
+            ) = (
+                resolved_cid,
+                parse_hex_exact::<32>(ahash_s),
+                parse_hex_exact::<16>(nonce_s),
+                parse_hex_exact::<64>(sig_s),
+                iat_u,
+                exp_u,
+            ) {
+                v2_tokens.push(CapabilityTokenV2 {
+                    target_cid: cid_b,
+                    action,
+                    tool_name: tool_s.to_string(),
+                    args_hash: ahash_b,
+                    destination: dest_s.to_string(),
+                    session_id: sess_s.to_string(),
+                    issued_at_unix_secs,
+                    expiry_unix_secs,
+                    nonce: nonce_b,
+                    signature: sig_b,
+                });
+            }
+        }
+    }
+    (v2_tokens, saw_v1_downgrade)
+}
+
 fn format_audit_err_jsonrpc(id_json: &str, msg: &str) -> String {
     let safe_msg = value_to_plain_json(&Value::Str(msg.to_string()));
     format!(
@@ -814,6 +1044,86 @@ fn evaluate_single_mcp_request(
     let id_norm = id_val.map(normalize_rpc_id);
 
     match method {
+        "cowrie/lease_renew" => {
+            let now_secs = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|d| d.as_secs())
+                .unwrap_or(u64::MAX);
+            if st.lease_enforcer.is_none() {
+                return Err(format_blocked_lease_jsonrpc(
+                    &id_json,
+                    "cowrie/lease_renew",
+                    "ERR_LEASE_DISABLED",
+                    "lease_mode_not_enabled",
+                    "mcp-proxy was not started with --lease / --lease-pubkey",
+                    None,
+                ));
+            }
+            let lease_val = val
+                .get("params")
+                .and_then(|p| p.get("lease").or(Some(p)))
+                .ok_or_else(|| {
+                    format_blocked_lease_jsonrpc(
+                        &id_json,
+                        "cowrie/lease_renew",
+                        "ERR_LEASE_INVALID",
+                        "missing_lease_param",
+                        "cowrie/lease_renew requires params.lease",
+                        None,
+                    )
+                })?;
+            let lease_tok = match LeaseTokenV1::from_value(lease_val) {
+                Ok(t) => t,
+                Err(e) => {
+                    st.log_refusal("lease_renew_invalid", "cowrie/lease_renew", e.as_str());
+                    return Err(format_blocked_lease_jsonrpc(
+                        &id_json,
+                        "cowrie/lease_renew",
+                        "ERR_LEASE_INVALID",
+                        "invalid_lease_json",
+                        e.as_str(),
+                        None,
+                    ));
+                }
+            };
+            let lid = lease_tok.lease_id.clone();
+            let tier_str = lease_tok.tier.as_str().to_string();
+            let tainted_snap = st.tainted_context_cids.clone();
+            let res = {
+                let enf = st.lease_enforcer.as_mut().unwrap();
+                enf.activate_lease(lease_tok, &mut st.nonce_ledger, &tainted_snap, now_secs, true)
+            };
+            match res {
+                Ok(()) => {
+                    let rec = Value::Map(vec![
+                        ("event".to_string(), Value::Str("lease_renewed".to_string())),
+                        ("lease_id".to_string(), Value::Str(lid.clone())),
+                        ("session_id".to_string(), Value::Str(st.session_id.clone())),
+                        ("tier".to_string(), Value::Str(tier_str.clone())),
+                        ("ts".to_string(), Value::Uint(now_secs)),
+                    ]);
+                    let _ = st.append_wal_record(rec);
+                    let resp = format!(
+                        "{{\"jsonrpc\":\"2.0\",\"id\":{},\"result\":{{\"renewed\":true,\"lease_id\":{},\"tier\":{}}}}}",
+                        id_json,
+                        value_to_plain_json(&Value::Str(lid)),
+                        value_to_plain_json(&Value::Str(tier_str)),
+                    );
+                    Err(resp)
+                }
+                Err(d) => {
+                    st.log_refusal(d.reason, "cowrie/lease_renew", &d.detail);
+                    Err(format_blocked_lease_jsonrpc(
+                        &id_json,
+                        "cowrie/lease_renew",
+                        d.code,
+                        d.reason,
+                        &d.detail,
+                        Some(&lid),
+                    ))
+                }
+            }
+        }
         "tools/call" => {
             let params = val.get("params");
             let tool_name = params
@@ -851,6 +1161,19 @@ fn evaluate_single_mcp_request(
             let empty_args = Value::Map(Vec::new());
             let args_val = params.and_then(|p| p.get("arguments")).unwrap_or(&empty_args);
             if let Some(secret_hit) = find_secret_path_in_value(args_val, &st.policy.allow_secret_paths) {
+                if let Some(ref mut enf) = st.lease_enforcer {
+                    let now_s = SystemTime::now()
+                        .duration_since(UNIX_EPOCH)
+                        .map(|d| d.as_secs())
+                        .unwrap_or(0);
+                    enf.record_flagged_action(
+                        tool_name,
+                        "secret_path",
+                        "secret_path_blocked",
+                        &secret_hit,
+                        now_s,
+                    );
+                }
                 st.log_refusal("secret_path_blocked", tool_name, &secret_hit);
                 if st.mode == ProxyMode::Enforce {
                     return Err(format_blocked_reason_jsonrpc(
@@ -859,6 +1182,254 @@ fn evaluate_single_mcp_request(
                         &secret_hit,
                         "ERR_SECRET_PATH_BLOCKED",
                     ));
+                }
+            }
+
+            // Tiered Autonomy Lease enforcement path (when --lease / --lease-pubkey / --require-lease / policy.leases active)
+            if st.lease_enforcer.is_some() {
+                let now_secs = SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .map(|d| d.as_secs())
+                    .unwrap_or(u64::MAX);
+                // Hot-reload renewed lease file on disk if modified
+                let tainted_snap = st.tainted_context_cids.clone();
+                let reload_evt = {
+                    let enf = st.lease_enforcer.as_mut().unwrap();
+                    enf.maybe_reload_lease_file(&mut st.nonce_ledger, &tainted_snap, now_secs)
+                };
+                if let Some(reload_res) = reload_evt {
+                    match reload_res {
+                        Ok(new_lid) => {
+                            let rec = Value::Map(vec![
+                                ("event".to_string(), Value::Str("lease_renewed".to_string())),
+                                ("lease_id".to_string(), Value::Str(new_lid)),
+                                ("session_id".to_string(), Value::Str(st.session_id.clone())),
+                                ("ts".to_string(), Value::Uint(now_secs)),
+                            ]);
+                            let _ = st.append_wal_record(rec);
+                        }
+                        Err(d) => {
+                            st.log_refusal(d.reason, "lease_reload", &d.detail);
+                        }
+                    }
+                }
+
+                let (lease_action, base_tier, is_external) =
+                    classify_lease_call(tool_name, &st.policy);
+                if base_tier == LeaseTier::T0 {
+                    // T0 observe: always allowed, no lease needed.
+                    let sanitized = strip_cowrie_control_params(val);
+                    let pending =
+                        id_norm.map(|k| (k, PendingKind::ToolCall(tool_name.to_string(), None)));
+                    return Ok((sanitized, pending));
+                }
+
+                let args_hash = match canonical_args_hash_value(args_val) {
+                    Ok(h) => h,
+                    Err(_) => {
+                        st.log_refusal("invalid_args_hash", tool_name, "canonical_args_hash_failed");
+                        return Err(format_blocked_jsonrpc(&id_json, tool_name, "invalid_args_hash"));
+                    }
+                };
+
+                let auth_res = {
+                    let enf = st.lease_enforcer.as_mut().unwrap();
+                    enf.authorize_call(
+                        tool_name,
+                        &lease_action,
+                        base_tier,
+                        is_external,
+                        args_val,
+                        args_hash,
+                        &tainted_snap,
+                        now_secs,
+                    )
+                };
+
+                match auth_res {
+                    Ok(permit) => {
+                        let snap_paths: Vec<Value> = permit
+                            .snapshots
+                            .iter()
+                            .map(|s| Value::Str(s.path.clone()))
+                            .collect();
+                        let rec = Value::Map(vec![
+                            ("action".to_string(), Value::Str(permit.action.clone())),
+                            ("args_hash".to_string(), Value::Str(to_hex(&args_hash))),
+                            ("bytes_estimated".to_string(), Value::Uint(permit.estimated_bytes)),
+                            ("event".to_string(), Value::Str("lease_action".to_string())),
+                            ("external".to_string(), Value::Bool(permit.external)),
+                            ("lease_id".to_string(), Value::Str(permit.lease_id.clone())),
+                            ("paths".to_string(), Value::Array(snap_paths)),
+                            ("seq".to_string(), Value::Uint(permit.seq)),
+                            ("session_id".to_string(), Value::Str(st.session_id.clone())),
+                            ("tier".to_string(), Value::Str(permit.tier.as_str().to_string())),
+                            ("tool".to_string(), Value::Str(tool_name.to_string())),
+                            ("ts".to_string(), Value::Uint(now_secs)),
+                        ]);
+                        if !st.append_wal_record(rec) {
+                            return Err(format_audit_err_jsonrpc(
+                                &id_json,
+                                "ERR_AUDIT_WAL_FAILED: failed appending lease action to WAL",
+                            ));
+                        }
+                        let sanitized = strip_cowrie_control_params(val);
+                        let pending = id_norm.map(|k| {
+                            (
+                                k,
+                                PendingKind::ToolCall(tool_name.to_string(), Some(permit)),
+                            )
+                        });
+                        return Ok((sanitized, pending));
+                    }
+                    Err(denial) => {
+                        // Optional fresh per-call COWRIE_CAP_V2 approval escape hatch ONLY for T2 calls / T2 escalations
+                        let mut fresh_v2_ok = false;
+                        let is_t2_fresh_approval_eligible = base_tier == LeaseTier::T2
+                            || matches!(
+                                denial.code,
+                                "ERR_LEASE_TIER_DENIED"
+                                    | "ERR_LEASE_T2_SURFACE"
+                                    | "ERR_LEASE_HIGH_RISK_REQUIRED"
+                                    | "ERR_LEASE_TAINT_MISMATCH"
+                            );
+                        let (v2_tokens, _) = if is_t2_fresh_approval_eligible {
+                            parse_v2_cap_tokens_from_params(params, action)
+                        } else {
+                            (Vec::new(), false)
+                        };
+                        let verify_pk = st
+                            .owner_pubkey
+                            .or_else(|| st.lease_enforcer.as_ref().and_then(|e| e.lease_pubkey));
+                        if !v2_tokens.is_empty() && verify_pk.is_some() {
+                            let pk = verify_pk.unwrap();
+                            let lineage = if !st.tainted_context_cids.is_empty() {
+                                st.tainted_context_cids.clone()
+                            } else {
+                                let clean_cid =
+                                    cowrie_core::ed25519::session_taint_root_cid(&[]);
+                                vec![clean_cid]
+                            };
+                            let dest = st.destination.clone();
+                            let sess = st.session_id.clone();
+                            let max_ttl = st.max_cap_ttl_secs;
+                            if st.tainted_context_cids.is_empty() {
+                                let root_cid = lineage[0];
+                                st.nonce_ledger.prune_expired(now_secs);
+                                if let Some(tok) = v2_tokens.iter().find(|t| {
+                                    !st.nonce_ledger.contains(&t.nonce)
+                                        && t.verify(
+                                            &pk,
+                                            &root_cid,
+                                            action,
+                                            tool_name,
+                                            &args_hash,
+                                            &dest,
+                                            &sess,
+                                            now_secs,
+                                            max_ttl,
+                                        )
+                                        .is_ok()
+                                }) {
+                                    if st
+                                        .nonce_ledger
+                                        .consume(tok.nonce, tok.expiry_unix_secs)
+                                        .is_ok()
+                                    {
+                                        fresh_v2_ok = true;
+                                    }
+                                }
+                            } else if st
+                                .ledger
+                                .check_tool_call_v2(
+                                    action,
+                                    &lineage,
+                                    tool_name,
+                                    &args_hash,
+                                    &dest,
+                                    &sess,
+                                    &v2_tokens,
+                                    Some(&pk),
+                                    &mut st.nonce_ledger,
+                                    now_secs,
+                                    max_ttl,
+                                )
+                                .is_ok()
+                            {
+                                fresh_v2_ok = true;
+                            }
+                        }
+
+                        if fresh_v2_ok {
+                            let lid_opt = st
+                                .lease_enforcer
+                                .as_ref()
+                                .and_then(|e| e.active_lease_id())
+                                .map(|s| s.to_string());
+                            let mut fields = vec![
+                                ("action".to_string(), Value::Str(lease_action)),
+                                ("args_hash".to_string(), Value::Str(to_hex(&args_hash))),
+                                (
+                                    "event".to_string(),
+                                    Value::Str("fresh_v2_t2_approval".to_string()),
+                                ),
+                                ("session_id".to_string(), Value::Str(st.session_id.clone())),
+                                ("tool".to_string(), Value::Str(tool_name.to_string())),
+                                ("ts".to_string(), Value::Uint(now_secs)),
+                            ];
+                            if let Some(lid) = lid_opt {
+                                fields.push(("lease_id".to_string(), Value::Str(lid)));
+                            }
+                            fields.sort_by(|a, b| a.0.cmp(&b.0));
+                            let _ = st.append_wal_record(Value::Map(fields));
+                            let sanitized = strip_cowrie_control_params(val);
+                            let pending = id_norm.map(|k| {
+                                (k, PendingKind::ToolCall(tool_name.to_string(), None))
+                            });
+                            return Ok((sanitized, pending));
+                        }
+
+                        let active_lid = st
+                            .lease_enforcer
+                            .as_ref()
+                            .and_then(|e| e.active_lease_id())
+                            .map(|s| s.to_string());
+                        if let Some(ref mut enf) = st.lease_enforcer {
+                            enf.record_flagged_action(
+                                tool_name,
+                                &lease_action,
+                                denial.reason,
+                                &denial.detail,
+                                now_secs,
+                            );
+                        }
+                        match st.mode {
+                            ProxyMode::Enforce => {
+                                st.log_refusal(denial.reason, tool_name, &denial.detail);
+                                return Err(format_blocked_lease_jsonrpc(
+                                    &id_json,
+                                    tool_name,
+                                    denial.code,
+                                    denial.reason,
+                                    &denial.detail,
+                                    active_lid.as_deref(),
+                                ));
+                            }
+                            ProxyMode::Observe => {
+                                if !st.quiet {
+                                    eprintln!(
+                                        "[cowrie][observe] WOULD BLOCK leased call '{}' ({}: {}) — pass --mode enforce to hard-block",
+                                        tool_name, denial.code, denial.detail
+                                    );
+                                }
+                                let sanitized = strip_cowrie_control_params(val);
+                                let pending = id_norm.map(|k| {
+                                    (k, PendingKind::ToolCall(tool_name.to_string(), None))
+                                });
+                                return Ok((sanitized, pending));
+                            }
+                        }
+                    }
                 }
             }
 
@@ -878,84 +1449,8 @@ fn evaluate_single_mcp_request(
                             return Err(format_blocked_jsonrpc(&id_json, tool_name, "invalid_args_hash"));
                         }
                     };
-                    let mut v2_tokens = Vec::new();
-                    let mut saw_v1_downgrade = false;
-                    let raw_tok_arr = params
-                        .and_then(|p| p.get("_cowrie_cap_v2").or_else(|| p.get("_cowrie_declassify")));
-                    if let Some(Value::Array(arr)) = raw_tok_arr {
-                        for item in arr {
-                            let ver = match item.get("version") {
-                                Some(Value::Int(n)) => Some(*n),
-                                Some(Value::Uint(u)) => i64::try_from(*u).ok(),
-                                _ => None,
-                            };
-                            if ver != Some(2) {
-                                saw_v1_downgrade = true;
-                                continue;
-                            }
-                            let cid_s = item.get("cid").and_then(|v| v.as_str()).unwrap_or("");
-                            let root_s = item.get("session_taint_root").and_then(|v| v.as_str()).unwrap_or("");
-                            let resolved_cid: Option<[u8; 34]> = match (cid_s.is_empty(), root_s.is_empty()) {
-                                (false, true) => parse_hex_exact::<34>(cid_s),
-                                (true, false) => parse_hex_exact::<32>(root_s).map(|r| {
-                                    let mut out = [0u8; 34];
-                                    out[0] = TAINT_SET_CID_PREFIX[0];
-                                    out[1] = TAINT_SET_CID_PREFIX[1];
-                                    out[2..34].copy_from_slice(&r);
-                                    out
-                                }),
-                                (false, false) => match (parse_hex_exact::<34>(cid_s), parse_hex_exact::<32>(root_s)) {
-                                    (Some(c), Some(r)) if c[0..2] == TAINT_SET_CID_PREFIX && c[2..34] == r => Some(c),
-                                    _ => None,
-                                },
-                                (true, true) => None,
-                            };
-                            let tool_s = item.get("tool").and_then(|v| v.as_str()).unwrap_or("");
-                            let ahash_s = item.get("args_hash").and_then(|v| v.as_str()).unwrap_or("");
-                            let dest_s = item.get("destination").and_then(|v| v.as_str()).unwrap_or("");
-                            let sess_s = item.get("session_id").and_then(|v| v.as_str()).unwrap_or("");
-                            let nonce_s = item.get("nonce").and_then(|v| v.as_str()).unwrap_or("");
-                            let sig_s = item.get("sig").and_then(|v| v.as_str()).unwrap_or("");
-                            let iat_u = match item.get("issued_at") {
-                                Some(Value::Int(n)) if *n >= 0 => Some(*n as u64),
-                                Some(Value::Uint(u)) => Some(*u),
-                                _ => None,
-                            };
-                            let exp_u = match item.get("expiry") {
-                                Some(Value::Int(n)) if *n >= 0 => Some(*n as u64),
-                                Some(Value::Uint(u)) => Some(*u),
-                                _ => None,
-                            };
-                            if let (
-                                Some(cid_b),
-                                Some(ahash_b),
-                                Some(nonce_b),
-                                Some(sig_b),
-                                Some(issued_at_unix_secs),
-                                Some(expiry_unix_secs),
-                            ) = (
-                                resolved_cid,
-                                parse_hex_exact::<32>(ahash_s),
-                                parse_hex_exact::<16>(nonce_s),
-                                parse_hex_exact::<64>(sig_s),
-                                iat_u,
-                                exp_u,
-                            ) {
-                                v2_tokens.push(CapabilityTokenV2 {
-                                    target_cid: cid_b,
-                                    action,
-                                    tool_name: tool_s.to_string(),
-                                    args_hash: ahash_b,
-                                    destination: dest_s.to_string(),
-                                    session_id: sess_s.to_string(),
-                                    issued_at_unix_secs,
-                                    expiry_unix_secs,
-                                    nonce: nonce_b,
-                                    signature: sig_b,
-                                });
-                            }
-                        }
-                    }
+                    let (v2_tokens, saw_v1_downgrade) =
+                        parse_v2_cap_tokens_from_params(params, action);
 
                     // Fail-closed clock: if system time precedes UNIX_EPOCH, treat now as u64::MAX so tokens expire!
                     let now_secs = SystemTime::now()
@@ -1014,7 +1509,8 @@ fn evaluate_single_mcp_request(
             }
 
             let sanitized = strip_cowrie_control_params(val);
-            let pending = id_norm.map(|k| (k, PendingKind::ToolCall(tool_name.to_string())));
+            let pending =
+                id_norm.map(|k| (k, PendingKind::ToolCall(tool_name.to_string(), None)));
             Ok((sanitized, pending))
         }
         "tools/list" => {
@@ -1146,6 +1642,16 @@ fn process_mcp_response_obj(val: &mut Value, raw_line: &str, st: &mut ProxyState
             };
             st.ledger.record(cid, resp_auth, &[]);
             st.record_tainted_cid(cid);
+            if st.lease_enforcer.is_some() {
+                let now_s = SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .map(|d| d.as_secs())
+                    .unwrap_or(0);
+                let all_cids = st.tainted_context_cids.clone();
+                if let Some(ref mut enf) = st.lease_enforcer {
+                    enf.record_tainted_read(cid, &all_cids, now_s);
+                }
+            }
             #[cfg(unix)]
             if let (Some(w), Some(frame)) = (st.wal.as_mut(), frame_opt.as_ref()) {
                 if let Err(e) = w.append_frame(frame, true) {
@@ -1200,7 +1706,7 @@ fn process_mcp_response_obj(val: &mut Value, raw_line: &str, st: &mut ProxyState
             }
             None
         }
-        PendingKind::ToolCall(tool_name) => {
+        PendingKind::ToolCall(tool_name, permit_opt) => {
             let untrusted = is_untrusted_source_tool(&tool_name, &st.tool_open_world_hints, &st.policy);
             let resp_auth = if untrusted {
                 AUTH_UNTRUSTED_EXT
@@ -1213,8 +1719,48 @@ fn process_mcp_response_obj(val: &mut Value, raw_line: &str, st: &mut ProxyState
                 Err(_) => (content_address(raw_line.as_bytes()), None),
             };
             st.ledger.record(cid, resp_auth, &[]);
-            if tainted {
+            let record_as_tainted_read = if let Some(ref permit) = permit_opt {
+                // Under an active lease, local T1 write acks and non-read T2 acks do not falsely count
+                // as external tainted reads unless explicitly untrusted/open-world or net_exfil.
+                st.policy.untrusted_sources.contains(&tool_name)
+                    || st.tool_open_world_hints.get(&tool_name).copied().unwrap_or(false)
+                    || permit.action == "net_exfil"
+            } else {
+                tainted
+            };
+            if record_as_tainted_read {
                 st.record_tainted_cid(cid);
+                if st.lease_enforcer.is_some() {
+                    let now_s = SystemTime::now()
+                        .duration_since(UNIX_EPOCH)
+                        .map(|d| d.as_secs())
+                        .unwrap_or(0);
+                    let all_cids = st.tainted_context_cids.clone();
+                    if let Some(ref mut enf) = st.lease_enforcer {
+                        enf.record_tainted_read(cid, &all_cids, now_s);
+                    }
+                }
+            }
+            if let Some(ref permit) = permit_opt {
+                let now_s = SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .map(|d| d.as_secs())
+                    .unwrap_or(0);
+                if let Some(ref mut enf) = st.lease_enforcer {
+                    enf.complete_call(permit, now_s);
+                }
+                let comp_rec = Value::Map(vec![
+                    ("action".to_string(), Value::Str(permit.action.clone())),
+                    ("event".to_string(), Value::Str("lease_action_complete".to_string())),
+                    ("lease_id".to_string(), Value::Str(permit.lease_id.clone())),
+                    ("resp_cid".to_string(), Value::Str(to_hex(&cid))),
+                    ("seq".to_string(), Value::Uint(permit.seq)),
+                    ("session_id".to_string(), Value::Str(st.session_id.clone())),
+                    ("tier".to_string(), Value::Str(permit.tier.as_str().to_string())),
+                    ("tool".to_string(), Value::Str(tool_name.clone())),
+                    ("ts".to_string(), Value::Uint(now_s)),
+                ]);
+                let _ = st.append_wal_record(comp_rec);
             }
             #[cfg(unix)]
             if let (Some(w), Some(frame)) = (st.wal.as_mut(), frame_opt.as_ref()) {
@@ -1337,6 +1883,17 @@ fn read_line_bounded<R: BufRead>(reader: &mut R, max_bytes: usize) -> std::io::R
         .map_err(|_| std::io::Error::new(std::io::ErrorKind::InvalidData, "invalid UTF-8 in MCP line"))
 }
 
+struct LeaseProxyConfig {
+    lease_path: Option<PathBuf>,
+    lease_pubkey: Option<[u8; 32]>,
+    high_risk_pubkey: Option<[u8; 32]>,
+    workspace_root: Option<PathBuf>,
+    lease_state_dir: Option<PathBuf>,
+    revocations_path: Option<PathBuf>,
+    require_lease: bool,
+    max_snapshot_bytes: Option<u64>,
+}
+
 #[allow(clippy::too_many_arguments)]
 fn run_mcp_proxy(
     owner_pubkey: Option<[u8; 32]>,
@@ -1349,6 +1906,7 @@ fn run_mcp_proxy(
     mode: ProxyMode,
     quiet: bool,
     virtualize_bytes: usize,
+    lease_cfg: LeaseProxyConfig,
     cmd_args: &[String],
 ) -> ! {
     if cmd_args.is_empty() {
@@ -1361,9 +1919,18 @@ fn run_mcp_proxy(
             .ok()
             .and_then(|s| parse_hex_exact::<32>(&s))
     });
+    let resolved_lease_pk = lease_cfg.lease_pubkey.or_else(|| {
+        env::var("COWRIE_LEASE_PUBKEY")
+            .ok()
+            .and_then(|s| parse_hex_exact::<32>(&s))
+    });
+    let lease_mode = lease_cfg.lease_path.is_some()
+        || lease_cfg.lease_pubkey.is_some()
+        || lease_cfg.require_lease
+        || policy.leases.as_ref().is_some_and(|l| l.require_lease);
 
     #[cfg(unix)]
-    let wal = wal_path.map(|p| {
+    let mut wal = wal_path.map(|p| {
         WalStore::open(Path::new(p), true).unwrap_or_else(|e| {
             eprintln!("Failed to open audit WAL {}: {}", p, e);
             process::exit(1);
@@ -1375,35 +1942,147 @@ fn run_mcp_proxy(
         process::exit(2);
     }
 
+    let lease_state_dir = lease_cfg
+        .lease_state_dir
+        .clone()
+        .unwrap_or_else(|| lease_cmd::default_lease_state_dir(wal_path));
+
     #[cfg(unix)]
-    let nonce_ledger = {
-        let derived_path: Option<String> = nonce_ledger_path
-            .map(|s| s.to_string())
-            .or_else(|| wal_path.map(|w| format!("{}.nonces", w)));
+    let mut nonce_ledger = {
+        let derived_path: Option<PathBuf> = nonce_ledger_path
+            .map(PathBuf::from)
+            .or_else(|| wal_path.map(|w| PathBuf::from(format!("{}.nonces", w))))
+            .or_else(|| {
+                if lease_mode {
+                    Some(lease_state_dir.join("nonces.cwnl"))
+                } else {
+                    None
+                }
+            });
         match derived_path {
-            Some(ref np) => NonceLedger::open_durable(Path::new(np)).unwrap_or_else(|e| {
-                eprintln!("Failed to open durable nonce ledger {}: {}", np, e);
+            Some(ref np) => NonceLedger::open_durable(np).unwrap_or_else(|e| {
+                eprintln!("Failed to open durable nonce ledger {}: {}", np.display(), e);
                 process::exit(1);
             }),
             None => NonceLedger::new_in_memory(),
         }
     };
     #[cfg(not(unix))]
-    let nonce_ledger = {
+    let mut nonce_ledger = {
         let _ = nonce_ledger_path;
         NonceLedger::new_in_memory()
     };
 
-    let mut child = Command::new(&cmd_args[0])
+    let mut pinned_ws_for_child: Option<PathBuf> = None;
+    let lease_enforcer = if lease_mode {
+        let exp_ws = lease_cfg.workspace_root.as_ref().map(|w| {
+            let ws_str = fs::canonicalize(w)
+                .ok()
+                .and_then(|p| p.to_str().map(|s| s.to_string()))
+                .unwrap_or_else(|| {
+                    eprintln!("Invalid --workspace-root '{}'", w.display());
+                    process::exit(2);
+                });
+            pin_canonical_workspace_root(&ws_str).unwrap_or_else(|d| {
+                eprintln!("Invalid --workspace-root: {}", d);
+                process::exit(2);
+            })
+        });
+        let store = LeaseStateStore::open(&lease_state_dir, exp_ws.as_deref()).unwrap_or_else(|e| {
+            eprintln!(
+                "Failed to open host-side lease state dir '{}': {}",
+                lease_state_dir.display(),
+                e
+            );
+            process::exit(1);
+        });
+        let rev_path = lease_cfg
+            .revocations_path
+            .unwrap_or_else(|| store.default_revocations_path());
+        let lpol = policy.leases.clone().unwrap_or_default();
+        let max_snap = lease_cfg
+            .max_snapshot_bytes
+            .unwrap_or(lpol.max_snapshot_bytes);
+
+        let mut enf = LeaseEnforcer::new(
+            resolved_lease_pk,
+            lease_cfg.high_risk_pubkey,
+            session_id.clone(),
+            exp_ws.clone(),
+            lpol,
+            max_snap,
+            store,
+            rev_path,
+            lease_cfg.lease_path,
+        );
+        let now_secs = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(u64::MAX);
+        match enf.load_initial_file(&mut nonce_ledger, now_secs) {
+            Ok(()) => {
+                if let Some(ref l) = enf.active_lease {
+                    if !quiet {
+                        eprintln!(
+                            "[cowrie][lease] activated lease_id={} tier={} subject={} workspace={}",
+                            l.lease_id, l.tier, l.subject, l.workspace_root
+                        );
+                    }
+                    #[cfg(unix)]
+                    if let Some(ref mut w) = wal {
+                        let rec = Value::Map(vec![
+                            ("event".to_string(), Value::Str("lease_activated".to_string())),
+                            ("lease_id".to_string(), Value::Str(l.lease_id.clone())),
+                            ("session_id".to_string(), Value::Str(session_id.clone())),
+                            ("tier".to_string(), Value::Str(l.tier.as_str().to_string())),
+                            ("ts".to_string(), Value::Uint(now_secs)),
+                            ("workspace_root".to_string(), Value::Str(l.workspace_root.clone())),
+                        ]);
+                        if let Ok(fr) = encode_frame(&rec, AUTH_SYS_POLICY, EPI_OBSERVED) {
+                            let _ = w.append_frame(&fr, true);
+                        }
+                    }
+                }
+            }
+            Err(d) => {
+                eprintln!(
+                    "[cowrie][refuse] ts={} session={} reason={} tool=startup detail={}",
+                    now_secs, session_id, d.reason, d.detail
+                );
+                #[cfg(unix)]
+                if let Some(ref mut w) = wal {
+                    let rec = Value::Map(vec![
+                        ("detail".to_string(), Value::Str(d.detail.clone())),
+                        ("event".to_string(), Value::Str("lease_startup_refused".to_string())),
+                        ("reason".to_string(), Value::Str(d.reason.to_string())),
+                        ("session_id".to_string(), Value::Str(session_id.clone())),
+                        ("ts".to_string(), Value::Uint(now_secs)),
+                    ]);
+                    if let Ok(fr) = encode_frame(&rec, AUTH_SYS_POLICY, EPI_OBSERVED) {
+                        let _ = w.append_frame(&fr, true);
+                    }
+                }
+            }
+        }
+        pinned_ws_for_child = enf.pinned_workspace_root.clone().or(exp_ws);
+        Some(enf)
+    } else {
+        None
+    };
+
+    let mut child_cmd = Command::new(&cmd_args[0]);
+    child_cmd
         .args(&cmd_args[1..])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::inherit())
-        .spawn()
-        .unwrap_or_else(|e| {
-            eprintln!("Failed to spawn MCP server '{}': {}", cmd_args[0], e);
-            process::exit(1);
-        });
+        .stderr(Stdio::inherit());
+    if let Some(ref ws_dir) = pinned_ws_for_child {
+        child_cmd.current_dir(ws_dir);
+    }
+    let mut child = child_cmd.spawn().unwrap_or_else(|e| {
+        eprintln!("Failed to spawn MCP server '{}': {}", cmd_args[0], e);
+        process::exit(1);
+    });
 
     let mut child_in = child.stdin.take().unwrap();
     let child_out = child.stdout.take().unwrap();
@@ -1424,6 +2103,7 @@ fn run_mcp_proxy(
         #[cfg(unix)]
         wal,
         owner_pubkey: resolved_pk,
+        lease_enforcer,
         session_id,
         destination,
         max_cap_ttl_secs,
@@ -2445,6 +3125,10 @@ fn main() {
             println!("{}", value_to_plain_json(&obj));
         }
 
+        "lease" => {
+            lease_cmd::run_lease_command(&args);
+        }
+
         "mcp-proxy" => {
             let mut owner_pk: Option<[u8; 32]> = None;
             let mut wal_path: Option<String> = None;
@@ -2458,6 +3142,14 @@ fn main() {
             let mut mode = ProxyMode::Enforce;
             let mut quiet = false;
             let mut virtualize_bytes: usize = 0;
+            let mut lease_path: Option<PathBuf> = None;
+            let mut lease_pubkey: Option<[u8; 32]> = None;
+            let mut high_risk_pubkey: Option<[u8; 32]> = None;
+            let mut workspace_root: Option<PathBuf> = None;
+            let mut lease_state_dir: Option<PathBuf> = None;
+            let mut revocations_path: Option<PathBuf> = None;
+            let mut require_lease = false;
+            let mut max_snapshot_bytes: Option<u64> = None;
             let mut sep = None;
             let mut i = 2;
             while i < args.len() {
@@ -2483,6 +3175,39 @@ fn main() {
                         eprintln!("Invalid --owner-pubkey (expected 64-hex Ed25519 public key)");
                         process::exit(2);
                     }
+                    i += 2;
+                } else if args[i] == "--lease" && i + 1 < args.len() {
+                    lease_path = Some(PathBuf::from(&args[i + 1]));
+                    i += 2;
+                } else if args[i] == "--lease-pubkey" && i + 1 < args.len() {
+                    lease_pubkey = Some(lease_cmd::parse_pubkey_hex_or_file(&args[i + 1]).unwrap_or_else(|e| {
+                        eprintln!("Invalid --lease-pubkey: {}", e);
+                        process::exit(2);
+                    }));
+                    i += 2;
+                } else if args[i] == "--high-risk-pubkey" && i + 1 < args.len() {
+                    high_risk_pubkey = Some(lease_cmd::parse_pubkey_hex_or_file(&args[i + 1]).unwrap_or_else(|e| {
+                        eprintln!("Invalid --high-risk-pubkey: {}", e);
+                        process::exit(2);
+                    }));
+                    i += 2;
+                } else if args[i] == "--workspace-root" && i + 1 < args.len() {
+                    workspace_root = Some(PathBuf::from(&args[i + 1]));
+                    i += 2;
+                } else if args[i] == "--lease-state-dir" && i + 1 < args.len() {
+                    lease_state_dir = Some(PathBuf::from(&args[i + 1]));
+                    i += 2;
+                } else if args[i] == "--revocations" && i + 1 < args.len() {
+                    revocations_path = Some(PathBuf::from(&args[i + 1]));
+                    i += 2;
+                } else if args[i] == "--require-lease" {
+                    require_lease = true;
+                    i += 1;
+                } else if args[i] == "--max-snapshot-bytes" && i + 1 < args.len() {
+                    max_snapshot_bytes = Some(args[i + 1].parse().unwrap_or_else(|_| {
+                        eprintln!("Invalid --max-snapshot-bytes '{}'", args[i + 1]);
+                        process::exit(2);
+                    }));
                     i += 2;
                 } else if args[i] == "--audit-wal" && i + 1 < args.len() {
                     wal_path = Some(args[i + 1].clone());
@@ -2549,6 +3274,16 @@ fn main() {
                 mode,
                 quiet,
                 virtualize_bytes,
+                LeaseProxyConfig {
+                    lease_path,
+                    lease_pubkey,
+                    high_risk_pubkey,
+                    workspace_root,
+                    lease_state_dir,
+                    revocations_path,
+                    require_lease,
+                    max_snapshot_bytes,
+                },
                 &args[cmd_start..],
             );
         }

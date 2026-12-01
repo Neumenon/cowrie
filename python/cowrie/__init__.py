@@ -383,6 +383,27 @@ _LIB.cowrie_declassify_verify.argtypes = [
 ]
 _LIB.cowrie_declassify_verify.restype = ctypes.c_int
 
+_HAS_LEASE_V1 = hasattr(_LIB, "cowrie_lease_v1_sign_json") and hasattr(_LIB, "cowrie_lease_v1_verify_json")
+if _HAS_LEASE_V1:
+    _LIB.cowrie_lease_v1_sign_json.argtypes = [
+        ctypes.c_char_p, ctypes.c_char_p, ctypes.c_char_p, ctypes.c_size_t, ctypes.POINTER(CowrieBuf)
+    ]
+    _LIB.cowrie_lease_v1_sign_json.restype = ctypes.c_int
+    _LIB.cowrie_lease_v1_verify_json.argtypes = [
+        ctypes.c_char_p, ctypes.c_char_p, ctypes.c_char_p, ctypes.c_size_t,
+        ctypes.c_char_p, ctypes.c_size_t, ctypes.c_uint64,
+    ]
+    _LIB.cowrie_lease_v1_verify_json.restype = ctypes.c_int
+_HAS_LEASE_CHECK_PATH = hasattr(_LIB, "cowrie_lease_check_path")
+if _HAS_LEASE_CHECK_PATH:
+    _LIB.cowrie_lease_check_path.argtypes = [
+        ctypes.c_char_p, ctypes.c_size_t,
+        ctypes.c_char_p, ctypes.c_size_t,
+        ctypes.c_char_p, ctypes.c_size_t,
+        ctypes.POINTER(CowrieBuf),
+    ]
+    _LIB.cowrie_lease_check_path.restype = ctypes.c_int
+
 _LIB.cowrie_wal_open.argtypes = [ctypes.c_char_p, ctypes.c_uint8, ctypes.POINTER(ctypes.c_void_p)]
 _LIB.cowrie_wal_open.restype = ctypes.c_int
 _LIB.cowrie_wal_append_frame.argtypes = [
@@ -1786,6 +1807,84 @@ def decode_s3_capsule(capsule_frame: bytes) -> Dict[str, Any]:
             }
         },
     }
+
+
+def sign_lease_v1(
+    seed_32: bytes,
+    lease_spec: Dict[str, Any],
+    *,
+    high_risk_seed_32: Optional[bytes] = None,
+) -> Dict[str, Any]:
+    """Sign a Carbon Autonomy Lease (`COWRIE_LEASE_V1`) via audited Rust `libcowrie_core`."""
+    if not _HAS_LEASE_V1:
+        raise RuntimeError("libcowrie_core lacks cowrie_lease_v1_sign_json; rebuild libcowrie_core")
+    if not isinstance(seed_32, (bytes, bytearray)) or len(seed_32) != 32:
+        raise ValueError("seed_32 must be exactly 32 bytes")
+    hr_ptr = None
+    if high_risk_seed_32 is not None:
+        if not isinstance(high_risk_seed_32, (bytes, bytearray)) or len(high_risk_seed_32) != 32:
+            raise ValueError("high_risk_seed_32 must be exactly 32 bytes")
+        hr_ptr = bytes(high_risk_seed_32)
+    spec = dict(lease_spec)
+    if "nonce" not in spec or not spec["nonce"]:
+        spec["nonce"] = os.urandom(16).hex()
+    spec_bytes = json.dumps(spec, separators=(",", ":")).encode("utf-8")
+    buf = CowrieBuf()
+    _check(_LIB.cowrie_lease_v1_sign_json(bytes(seed_32), hr_ptr, spec_bytes, len(spec_bytes), ctypes.byref(buf)))
+    return json.loads(_take_buf(buf).decode("utf-8"))
+
+
+def verify_lease_v1(
+    pubkey_32: bytes,
+    lease: Dict[str, Any],
+    *,
+    expected_subject: str,
+    now_unix: Optional[int] = None,
+    high_risk_pubkey_32: Optional[bytes] = None,
+) -> bool:
+    """Strictly verify a signed `COWRIE_LEASE_V1` dict via audited Rust `libcowrie_core`."""
+    if not _HAS_LEASE_V1:
+        raise RuntimeError("libcowrie_core lacks cowrie_lease_v1_verify_json; rebuild libcowrie_core")
+    if not isinstance(pubkey_32, (bytes, bytearray)) or len(pubkey_32) != 32:
+        return False
+    hr_ptr = None
+    if high_risk_pubkey_32 is not None:
+        if not isinstance(high_risk_pubkey_32, (bytes, bytearray)) or len(high_risk_pubkey_32) != 32:
+            return False
+        hr_ptr = bytes(high_risk_pubkey_32)
+    if not isinstance(lease, dict) or not expected_subject:
+        return False
+    now = int(time.time()) if now_unix is None else int(now_unix)
+    if now < 0 or now > _U64_MAX:
+        return False
+    lease_bytes = json.dumps(lease, separators=(",", ":")).encode("utf-8")
+    subj_bytes = str(expected_subject).encode("utf-8")
+    rc = _LIB.cowrie_lease_v1_verify_json(
+        bytes(pubkey_32),
+        hr_ptr,
+        lease_bytes,
+        len(lease_bytes),
+        subj_bytes,
+        len(subj_bytes),
+        now,
+    )
+    return rc == 0
+
+
+def check_lease_path(
+    workspace_root: str,
+    raw_path: str,
+    denied_path_globs: Sequence[str] = (),
+) -> Dict[str, Any]:
+    """Resolve and classify a target write path against a host-pinned workspace root via Rust core."""
+    if not _HAS_LEASE_CHECK_PATH:
+        raise RuntimeError("libcowrie_core lacks cowrie_lease_check_path; rebuild libcowrie_core")
+    ws_b = str(workspace_root).encode("utf-8")
+    rp_b = str(raw_path).encode("utf-8")
+    dg_b = json.dumps([str(g) for g in denied_path_globs], separators=(",", ":")).encode("utf-8")
+    buf = CowrieBuf()
+    _check(_LIB.cowrie_lease_check_path(ws_b, len(ws_b), rp_b, len(rp_b), dg_b, len(dg_b), ctypes.byref(buf)))
+    return json.loads(_take_buf(buf).decode("utf-8"))
 
 
 from . import profiles  # noqa: E402

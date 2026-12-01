@@ -8,6 +8,7 @@ pub mod evidence;
 pub mod ffi;
 #[cfg(feature = "ivf")]
 pub mod ivf;
+pub mod lease;
 pub mod lens;
 pub mod sha256;
 pub mod shard;

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from collections import deque
 from dataclasses import dataclass, field
+import fnmatch
 import functools
 import inspect
 import json
@@ -38,9 +39,21 @@ _RE_SHELL = re.compile(r"(shell|bash|exec|command|eval|spawn|terminal)")
 _RE_CRED = re.compile(r"(cred|secret|token|passwd|apikey|api_key)")
 _RE_WRITE = re.compile(r"(write|delete|remove|edit|patch|chmod|create_file|mkdir)")
 _RE_NET = re.compile(r"(post|send|upload|exfil|webhook|http|fetch|url|curl|web|browser|scrape|email|mail|slack)")
+_RE_PUBLISH = re.compile(r"(publish|deploy|release)")
+_RE_PAYMENT = re.compile(r"(payment|charge|transfer|invoice|billing|refund|stripe)")
 _RE_UNTRUSTED = re.compile(
     r"(web|fetch|http|url|browser|scrape|search|email|mail|slack|issue|ticket|external|curl|github|jira|rss)"
 )
+_PATH_ARG_KEYS = frozenset({
+    "path", "file_path", "filepath", "file", "target", "target_path",
+    "dest", "destination", "destination_path", "source", "source_path",
+    "from", "to", "old_path", "new_path", "output_path", "out",
+    "filename", "dir", "directory", "paths", "files",
+})
+_CONTENT_ARG_KEYS = frozenset({
+    "content", "contents", "data", "text", "body", "new_str",
+    "newtext", "new_text", "replacement", "patch", "diff", "bytes", "value",
+})
 
 
 class CowrieTaintBlockedError(PermissionError):
@@ -187,6 +200,12 @@ class CowrieToolGuard:
         max_virtual_entries: int = MAX_VIRTUAL_ENTRIES,
         atlas_max_chars: int = 1800,
         stateless_verifier: Optional[cowrie.StatelessChallengeVerifier] = None,
+        lease: Optional[dict[str, Any]] = None,
+        lease_pubkey_hex: Optional[str] = None,
+        high_risk_pubkey_hex: Optional[str] = None,
+        require_lease: bool = False,
+        revoked_lease_ids: Iterable[str] = (),
+        now_unix: Optional[int] = None,
     ):
         if mode not in ("enforce", "observe"):
             raise ValueError(f"mode must be 'enforce' or 'observe', got {mode!r}")
@@ -203,6 +222,15 @@ class CowrieToolGuard:
 
         pk_hex = owner_pubkey_hex or os.environ.get("COWRIE_OWNER_PUBKEY", "")
         self.owner_pubkey: Optional[bytes] = bytes.fromhex(pk_hex) if len(pk_hex) == 64 else None
+        lpk_hex = lease_pubkey_hex or os.environ.get("COWRIE_LEASE_PUBKEY", "")
+        self.lease_pubkey: Optional[bytes] = bytes.fromhex(lpk_hex) if len(lpk_hex) == 64 else None
+        hrpk_hex = high_risk_pubkey_hex or ""
+        self.high_risk_pubkey: Optional[bytes] = bytes.fromhex(hrpk_hex) if len(hrpk_hex) == 64 else None
+        self.lease_mode_enabled: bool = bool(require_lease or lease is not None or lease_pubkey_hex is not None)
+        self._revoked_lease_ids: set[str] = {str(x) for x in revoked_lease_ids}
+        self._active_lease: Optional[dict[str, Any]] = None
+        self._lease_state: Optional[dict[str, Any]] = None
+        self._lease_startup_error: Optional[str] = None
 
         self.allow_readonly: set[str] = set(allow_readonly)
         self.trusted_sources: set[str] = set(trusted_sources)
@@ -229,6 +257,11 @@ class CowrieToolGuard:
             "bytes_in": 0,
             "bytes_out": 0,
         }
+        if lease is not None:
+            try:
+                self.renew_lease(lease, now_unix=now_unix)
+            except CowrieTaintBlockedError as exc:
+                self._lease_startup_error = exc.reason
 
     def close(self) -> None:
         with self._lock:
@@ -448,6 +481,297 @@ class CowrieToolGuard:
                     self._nonce_ledger.consume(nonce_b, exp)
         return True
 
+    def revoke_lease(self, lease_id: str) -> None:
+        """Immediately revoke a lease ID locally in this guard."""
+        with self._lock:
+            self._revoked_lease_ids.add(str(lease_id))
+            if self._lease_state is not None and self._lease_state["lease_id"] == str(lease_id):
+                self._lease_state["revoked"] = True
+
+    def renew_lease(self, lease: dict[str, Any], *, now_unix: Optional[int] = None) -> None:
+        """Verify and activate a signed `COWRIE_LEASE_V1` dict via audited Rust `libcowrie_core`."""
+        now = int(time.time()) if now_unix is None else int(now_unix)
+        if self.lease_pubkey is None:
+            raise CowrieTaintBlockedError("lease", "renew", ["missing_lease_pubkey"], reason="ERR_LEASE_NO_PUBKEY")
+        if not isinstance(lease, dict):
+            raise CowrieTaintBlockedError("lease", "renew", ["invalid_lease"], reason="ERR_LEASE_INVALID")
+        lid = str(lease.get("lease_id", ""))
+        with self._lock:
+            if lid in self._revoked_lease_ids:
+                raise CowrieTaintBlockedError("lease", "renew", [lid], reason="ERR_LEASE_REVOKED")
+            if not cowrie.verify_lease_v1(
+                self.lease_pubkey,
+                lease,
+                expected_subject=self.session_id,
+                now_unix=now,
+                high_risk_pubkey_32=self.high_risk_pubkey,
+            ):
+                raise CowrieTaintBlockedError("lease", "renew", [lid], reason="ERR_LEASE_INVALID")
+            nonce_b = bytes.fromhex(str(lease.get("nonce", "")))
+            if len(nonce_b) != 16 or self._nonce_ledger.contains(nonce_b):
+                raise CowrieTaintBlockedError("lease", "renew", [lid], reason="ERR_LEASE_REPLAYED")
+            if lease.get("tier") == "T2" and self._tainted_cids:
+                cur_root = cowrie.session_taint_root(list(self._tainted_cids.values())).hex()
+                if str(lease.get("taint_root_at_issue", "")).lower() != cur_root:
+                    raise CowrieTaintBlockedError("lease", "renew", [lid], reason="ERR_LEASE_TAINT_MISMATCH")
+            self._nonce_ledger.consume(nonce_b, int(lease.get("expires_at", now)))
+            self._active_lease = dict(lease)
+            self._lease_startup_error = None
+            self._lease_state = {
+                "lease_id": lid,
+                "tier": str(lease.get("tier", "T0")),
+                "workspace_root": str(lease.get("workspace_root", "")),
+                "flags": list(lease.get("flags", [])),
+                "max_actions": int(lease.get("max_actions", 0)),
+                "max_bytes_written": int(lease.get("max_bytes_written", 0)),
+                "max_external_calls": int(lease.get("max_external_calls", 0)),
+                "max_spend_units": int(lease.get("max_spend_units", 0)),
+                "actions_used": 0,
+                "bytes_written": 0,
+                "external_calls_used": 0,
+                "spend_units_used": 0,
+                "tainted_reads_since_issue": 0,
+                "burned": False,
+                "revoked": False,
+                "next_seq": 1,
+                "files_changed": [],
+                "external_calls": [],
+                "flagged_actions": [],
+                "tainted_reads": [],
+            }
+
+    def lease_digest(self, *, since_seq: int = 0) -> dict[str, Any]:
+        """Return a compact human checkpoint digest for the active lease."""
+        with self._lock:
+            st = self._lease_state
+            lease = self._active_lease
+            if st is None or lease is None:
+                raise RuntimeError("No active lease in CowrieToolGuard")
+            files = [f for f in st["files_changed"] if f["seq"] > since_seq]
+            exts = [e for e in st["external_calls"] if e["seq"] > since_seq]
+            flagged = [fl for fl in st["flagged_actions"] if (since_seq == 0 or fl["after_seq"] >= since_seq)]
+            t_reads = sum(1 for tr in st["tainted_reads"] if (since_seq == 0 or tr["after_seq"] >= since_seq))
+            cur_root = (
+                cowrie.session_taint_root(list(self._tainted_cids.values())).hex()
+                if self._tainted_cids
+                else str(lease.get("taint_root_at_issue", ""))
+            )
+            body = {
+                "version": "COWRIE_LEASE_DIGEST_V1",
+                "lease_id": st["lease_id"],
+                "subject": self.session_id,
+                "workspace_root": st["workspace_root"],
+                "tier": st["tier"],
+                "since_seq": int(since_seq),
+                "through_seq": max(int(since_seq), st["next_seq"] - 1),
+                "taint_root_at_issue": str(lease.get("taint_root_at_issue", "")),
+                "current_taint_root": cur_root,
+                "files_changed": files,
+                "external_calls": exts,
+                "tainted_reads_since_checkpoint": t_reads,
+                "tainted_reads_total": st["tainted_reads_since_issue"],
+                "actions_remaining": max(0, st["max_actions"] - st["actions_used"]),
+                "budget_burn": {
+                    "actions_used": st["actions_used"],
+                    "max_actions": st["max_actions"],
+                    "bytes_written": st["bytes_written"],
+                    "max_bytes_written": st["max_bytes_written"],
+                    "external_calls_used": st["external_calls_used"],
+                    "max_external_calls": st["max_external_calls"],
+                    "spend_units_used": st["spend_units_used"],
+                    "max_spend_units": st["max_spend_units"],
+                },
+                "flagged_actions": flagged,
+            }
+            fr = cowrie.encode_json(body, authority=cowrie.AUTH_SYS_POLICY, epistemic=cowrie.EPI_OBSERVED)
+            body["digest_cid"] = cowrie.verify_frame(fr)["cid"].hex()
+            return body
+
+    @staticmethod
+    def _extract_lease_paths_and_bytes(tool_args: Any) -> tuple[list[str], int, int]:
+        paths: list[str] = []
+        est_bytes = 0
+        spend_units = 0
+
+        def _walk(obj: Any, depth: int = 0) -> None:
+            nonlocal est_bytes, spend_units
+            if depth > 16:
+                return
+            if isinstance(obj, dict):
+                for k, v in obj.items():
+                    ks = str(k)
+                    if ks.startswith("_cowrie_"):
+                        continue
+                    kl = ks.lower()
+                    if kl in _PATH_ARG_KEYS:
+                        if isinstance(v, str):
+                            paths.append(v)
+                        elif isinstance(v, list):
+                            paths.extend(str(x) for x in v if isinstance(x, str))
+                    elif kl in _CONTENT_ARG_KEYS:
+                        if isinstance(v, str):
+                            est_bytes += len(v.encode("utf-8"))
+                        elif isinstance(v, (bytes, bytearray)):
+                            est_bytes += len(v)
+                    elif kl in ("spend_units", "cost_units", "amount_cents") and isinstance(v, int) and v >= 0:
+                        spend_units = max(spend_units, v)
+                    elif kl in ("edits", "changes", "operations", "entries"):
+                        _walk(v, depth + 1)
+            elif isinstance(obj, list):
+                for it in obj:
+                    _walk(it, depth + 1)
+
+        _walk(tool_args)
+        dedup = list(dict.fromkeys(paths))
+        return dedup, est_bytes, spend_units
+
+    def _check_lease_before_call(
+        self,
+        tool_name: str,
+        resolved_action: str,
+        tool_args: Any,
+        now: int,
+    ) -> None:
+        """Enforce tiered autonomy lease rules for non-T0 calls when lease mode is enabled."""
+        def _deny(code: str, detail: str) -> None:
+            self._log_refusal(code.lower(), tool_name, detail)
+            with self._lock:
+                if self._lease_state is not None:
+                    self._lease_state["flagged_actions"].append({
+                        "after_seq": max(0, self._lease_state["next_seq"] - 1),
+                        "ts": now,
+                        "tool": tool_name,
+                        "action": resolved_action,
+                        "reason": code.lower(),
+                        "detail": detail,
+                    })
+            if self.mode == "observe":
+                with self._lock:
+                    self._stats["would_block"] += 1
+                return
+            with self._lock:
+                self._stats["blocked"] += 1
+            raise CowrieTaintBlockedError(tool_name, resolved_action, [detail], reason=code)
+
+        with self._lock:
+            lease = self._active_lease
+            st = self._lease_state
+            startup_err = self._lease_startup_error
+        if lease is None or st is None:
+            _deny(startup_err or "ERR_LEASE_REQUIRED", "no_active_lease")
+            return
+        lid = st["lease_id"]
+        with self._lock:
+            if lid in self._revoked_lease_ids or st["revoked"]:
+                st["revoked"] = True
+                _deny("ERR_LEASE_REVOKED", lid)
+                return
+            if now > int(lease["expires_at"]):
+                _deny("ERR_LEASE_EXPIRED", lid)
+                return
+            if st["burned"]:
+                _deny("ERR_LEASE_BURNED", lid)
+                return
+
+        lower = tool_name.lower()
+        eff_action = resolved_action
+        if resolved_action not in self.privileged_overrides.values():
+            if _RE_PUBLISH.search(lower):
+                eff_action = "publish"
+            elif _RE_PAYMENT.search(lower):
+                eff_action = "payment"
+        is_external = eff_action in ("net_exfil", "publish", "payment")
+        base_tier = 1 if eff_action in ("fs_write", "fs_delete") else 2
+        eff_tier = base_tier
+
+        paths, est_bytes, spend_units = self._extract_lease_paths_and_bytes(tool_args)
+        if eff_action == "payment" and spend_units == 0:
+            spend_units = 1
+        checked_rels: list[str] = []
+
+        if eff_action in ("fs_write", "fs_delete"):
+            if not paths:
+                _deny("ERR_LEASE_PATH_ESCAPE", "missing_target_path")
+                return
+            for rp in paths:
+                res = cowrie.check_lease_path(
+                    st["workspace_root"], rp, lease.get("denied_path_globs", ())
+                )
+                if not res.get("allowed_t1"):
+                    if res.get("t2_surface"):
+                        eff_tier = 2
+                        if lease.get("tier") != "T2":
+                            _deny("ERR_LEASE_T2_SURFACE", str(res["t2_surface"]))
+                            return
+                    else:
+                        _deny(str(res.get("code", "ERR_LEASE_PATH_ESCAPE")), str(res.get("detail", rp)))
+                        return
+                checked_rels.append(str(res.get("canonical_rel", rp)))
+
+        lease_tier_num = {"T0": 0, "T1": 1, "T2": 2}.get(str(lease.get("tier")), 0)
+        if eff_tier > lease_tier_num:
+            _deny("ERR_LEASE_TIER_DENIED", f"{eff_action}:T{eff_tier}>T{lease_tier_num}")
+            return
+        if eff_tier == 2:
+            if "high_risk" not in lease.get("flags", []):
+                _deny("ERR_LEASE_HIGH_RISK_REQUIRED", "t2_without_high_risk")
+                return
+            with self._lock:
+                if st["tainted_reads_since_issue"] > 0:
+                    _deny("ERR_LEASE_TAINT_MISMATCH", "t2_requires_fresh_approval_after_taint")
+                    return
+        if eff_action not in lease.get("allowed_actions", []):
+            _deny("ERR_LEASE_SCOPE_DENIED", f"action_not_allowed:{eff_action}")
+            return
+        if not any(fnmatch.fnmatchcase(tool_name, g) for g in lease.get("allowed_tool_globs", [])):
+            _deny("ERR_LEASE_SCOPE_DENIED", f"tool_not_allowed:{tool_name}")
+            return
+
+        with self._lock:
+            if st["actions_used"] + 1 > st["max_actions"]:
+                _deny("ERR_LEASE_BUDGET_EXHAUSTED", "actions")
+                return
+            if est_bytes > 0 and st["bytes_written"] + est_bytes > st["max_bytes_written"]:
+                _deny("ERR_LEASE_BUDGET_EXHAUSTED", "bytes")
+                return
+            if is_external and st["external_calls_used"] + 1 > st["max_external_calls"]:
+                _deny("ERR_LEASE_BUDGET_EXHAUSTED", "external_calls")
+                return
+            if spend_units > 0 and st["spend_units_used"] + spend_units > st["max_spend_units"]:
+                _deny("ERR_LEASE_BUDGET_EXHAUSTED", "spend_units")
+                return
+
+            seq = st["next_seq"]
+            st["next_seq"] = seq + 1
+            st["actions_used"] += 1
+            st["bytes_written"] += est_bytes
+            if is_external:
+                st["external_calls_used"] += 1
+                st["external_calls"].append({"seq": seq, "tool": tool_name, "action": eff_action, "tier": f"T{eff_tier}"})
+            st["spend_units_used"] += spend_units
+            if "single_use" in st["flags"]:
+                st["burned"] = True
+            for rel in checked_rels:
+                st["files_changed"].append({"seq": seq, "path": rel, "bytes": est_bytes, "reversible": eff_tier == 1})
+            if self._wal is not None:
+                try:
+                    fr = cowrie.encode_json(
+                        {
+                            "event": "lease_action",
+                            "lease_id": lid,
+                            "seq": seq,
+                            "tool": tool_name,
+                            "action": eff_action,
+                            "tier": f"T{eff_tier}",
+                            "bytes": est_bytes,
+                            "ts": now,
+                        },
+                        authority=cowrie.AUTH_SYS_POLICY,
+                    )
+                    self._wal.append_frame(fr, fsync=True)
+                except Exception:
+                    pass
+
     def _check_secret_and_parents(self, tool_name: str, resolved_action: str, tool_args: Any) -> None:
         if isinstance(tool_args, dict) and "_cowrie_parents" in tool_args:
             self._log_refusal("inband_parents_disabled", tool_name, "_cowrie_parents")
@@ -481,12 +805,16 @@ class CowrieToolGuard:
         if resolved_action == "read_only":
             return resolved_action
 
+        now = int(time.time()) if now_unix is None else int(now_unix)
+        if self.lease_mode_enabled:
+            self._check_lease_before_call(tool_name, resolved_action, tool_args, now)
+            return resolved_action
+
         with self._lock:
             tainted_items = list(self._tainted_cids.items())
         if not tainted_items:
             return resolved_action
 
-        now = int(time.time()) if now_unix is None else int(now_unix)
         args_hash = self._canonical_call_args_hash(tool_args)
         tok_list = list(declassify_tokens or [])
         if self._verify_all_tokens(
@@ -551,12 +879,16 @@ class CowrieToolGuard:
         if resolved_action == "read_only":
             return resolved_action
 
+        now = int(time.time()) if now_unix is None else int(now_unix)
+        if self.lease_mode_enabled:
+            self._check_lease_before_call(tool_name, resolved_action, tool_args, now)
+            return resolved_action
+
         with self._lock:
             tainted_items = list(self._tainted_cids.items())
         if not tainted_items:
             return resolved_action
 
-        now = int(time.time()) if now_unix is None else int(now_unix)
         args_hash = self._canonical_call_args_hash(tool_args)
         tok_list = list(declassify_tokens or [])
         if self._verify_all_tokens(
@@ -698,6 +1030,13 @@ class CowrieToolGuard:
             self._stats["bytes_out"] += len(rendered.encode("utf-8"))
             if tainted:
                 self._tainted_cids[cid_hex] = cid_bytes
+                if self._lease_state is not None:
+                    self._lease_state["tainted_reads_since_issue"] += 1
+                    self._lease_state["tainted_reads"].append({
+                        "after_seq": max(0, self._lease_state["next_seq"] - 1),
+                        "cid": cid_hex,
+                        "ts": int(time.time()),
+                    })
             if self._wal is not None:
                 self._wal.append_frame(frame, fsync=False)
             if virtualized:

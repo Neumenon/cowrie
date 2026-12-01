@@ -283,6 +283,33 @@ int cowrie_declassify_verify(
     uint64_t       now_unix_secs
 );
 
+/* Carbon Autonomy Leases (`COWRIE_LEASE_V1`) */
+int cowrie_lease_v1_sign_json(
+    const uint8_t* seed_32,
+    const uint8_t* high_risk_seed_32_or_null,
+    const uint8_t* spec_json_utf8,
+    size_t         spec_json_len,
+    CowrieBuf*     out_json
+);
+int cowrie_lease_v1_verify_json(
+    const uint8_t* lease_pubkey_32,
+    const uint8_t* high_risk_pubkey_32_or_null,
+    const uint8_t* lease_json_utf8,
+    size_t         lease_json_len,
+    const uint8_t* expected_subject_utf8,
+    size_t         expected_subject_len,
+    uint64_t       now_unix_secs
+);
+int cowrie_lease_check_path(
+    const uint8_t* workspace_root_utf8,
+    size_t         workspace_root_len,
+    const uint8_t* raw_path_utf8,
+    size_t         raw_path_len,
+    const uint8_t* denied_globs_json_utf8,
+    size_t         denied_globs_json_len,
+    CowrieBuf*     out_json
+);
+
 /* Streaming Hash-Chained Framed WAL (`.cwwal`) & Compaction */
 int    cowrie_wal_open(const char* path_cstr, uint8_t recover_torn_tail, CowrieWalHandle** out_handle);
 int    cowrie_wal_append_frame(CowrieWalHandle* handle, const uint8_t* frame_data, size_t frame_len, uint8_t fsync_now, uint64_t* out_seq, uint8_t* out_cid_34);

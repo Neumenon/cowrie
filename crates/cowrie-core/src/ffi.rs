@@ -1605,6 +1605,197 @@ pub unsafe extern "C" fn cowrie_cap_v2_verify(
     })
 }
 
+/// Sign a Carbon Autonomy Lease (`COWRIE_LEASE_V1`) from an unsigned JSON spec using Ed25519
+/// (and a separate `COWRIE_LEASE_V1_HIGH_RISK\0` signature when `high_risk` is set).
+#[no_mangle]
+pub unsafe extern "C" fn cowrie_lease_v1_sign_json(
+    seed_32: *const u8,
+    high_risk_seed_32_or_null: *const u8,
+    spec_json_utf8: *const u8,
+    spec_json_len: usize,
+    out_json: *mut CowrieBuf,
+) -> c_int {
+    ffi_code(|| {
+        if !out_json.is_null() {
+            *out_json = CowrieBuf::empty();
+        }
+        if seed_32.is_null() || out_json.is_null() || spec_json_utf8.is_null() || spec_json_len == 0 {
+            return CowrieError::InvalidContract.code();
+        }
+        let seed: &[u8; 32] = std::slice::from_raw_parts(seed_32, 32).try_into().unwrap();
+        let hr_seed: Option<&[u8; 32]> = if high_risk_seed_32_or_null.is_null() {
+            None
+        } else {
+            Some(
+                std::slice::from_raw_parts(high_risk_seed_32_or_null, 32)
+                    .try_into()
+                    .unwrap(),
+            )
+        };
+        let Ok(spec_str) = std::str::from_utf8(std::slice::from_raw_parts(spec_json_utf8, spec_json_len)) else {
+            return CowrieError::InvalidUtf8.code();
+        };
+        match crate::lease::sign_lease_v1_from_spec_json(seed, hr_seed, spec_str) {
+            Ok(tok) => {
+                *out_json = CowrieBuf::from_string(tok.to_json());
+                0
+            }
+            Err(d) => d.cowrie_err.code(),
+        }
+    })
+}
+
+/// Strictly verify a signed Carbon Autonomy Lease (`COWRIE_LEASE_V1`) JSON against pubkey(s),
+/// expected session subject, hard TTL ceilings, flags, and wall-clock timestamp.
+#[no_mangle]
+pub unsafe extern "C" fn cowrie_lease_v1_verify_json(
+    lease_pubkey_32: *const u8,
+    high_risk_pubkey_32_or_null: *const u8,
+    lease_json_utf8: *const u8,
+    lease_json_len: usize,
+    expected_subject_utf8: *const u8,
+    expected_subject_len: usize,
+    now_unix_secs: u64,
+) -> c_int {
+    ffi_code(|| {
+        if lease_pubkey_32.is_null()
+            || lease_json_utf8.is_null()
+            || lease_json_len == 0
+            || expected_subject_utf8.is_null()
+            || expected_subject_len == 0
+        {
+            return CowrieError::InvalidContract.code();
+        }
+        let pk: &[u8; 32] = std::slice::from_raw_parts(lease_pubkey_32, 32).try_into().unwrap();
+        let hr_pk: Option<&[u8; 32]> = if high_risk_pubkey_32_or_null.is_null() {
+            None
+        } else {
+            Some(
+                std::slice::from_raw_parts(high_risk_pubkey_32_or_null, 32)
+                    .try_into()
+                    .unwrap(),
+            )
+        };
+        let Ok(lease_str) = std::str::from_utf8(std::slice::from_raw_parts(lease_json_utf8, lease_json_len)) else {
+            return CowrieError::InvalidUtf8.code();
+        };
+        let Ok(subj_str) = std::str::from_utf8(std::slice::from_raw_parts(
+            expected_subject_utf8,
+            expected_subject_len,
+        )) else {
+            return CowrieError::InvalidUtf8.code();
+        };
+        let tok = match crate::lease::LeaseTokenV1::from_json(lease_str) {
+            Ok(t) => t,
+            Err(e) => return e.code(),
+        };
+        match tok.verify(pk, hr_pk, subj_str, now_unix_secs, None) {
+            Ok(()) => 0,
+            Err(d) => d.cowrie_err.code(),
+        }
+    })
+}
+
+/// Resolve and classify a candidate write path against a host-pinned canonical workspace root,
+/// refusing `..` traversal, symlink escapes, secret paths, and `denied_path_globs`, and flagging
+/// T2 executable/config surfaces (`build.rs`, `Makefile`, `*.mk`, `.git/hooks/**`, `.mcp.json`, etc.).
+#[cfg(not(target_arch = "wasm32"))]
+#[no_mangle]
+pub unsafe extern "C" fn cowrie_lease_check_path(
+    workspace_root_utf8: *const u8,
+    workspace_root_len: usize,
+    raw_path_utf8: *const u8,
+    raw_path_len: usize,
+    denied_globs_json_utf8: *const u8,
+    denied_globs_json_len: usize,
+    out_json: *mut CowrieBuf,
+) -> c_int {
+    ffi_code(|| {
+        if !out_json.is_null() {
+            *out_json = CowrieBuf::empty();
+        }
+        if out_json.is_null()
+            || workspace_root_utf8.is_null()
+            || workspace_root_len == 0
+            || raw_path_utf8.is_null()
+            || raw_path_len == 0
+        {
+            return CowrieError::InvalidContract.code();
+        }
+        let Ok(ws_str) = std::str::from_utf8(std::slice::from_raw_parts(
+            workspace_root_utf8,
+            workspace_root_len,
+        )) else {
+            return CowrieError::InvalidUtf8.code();
+        };
+        let Ok(raw_str) = std::str::from_utf8(std::slice::from_raw_parts(raw_path_utf8, raw_path_len)) else {
+            return CowrieError::InvalidUtf8.code();
+        };
+        let mut denied_globs: Vec<String> = Vec::new();
+        if !denied_globs_json_utf8.is_null() && denied_globs_json_len > 0 {
+            let Ok(dg_str) = std::str::from_utf8(std::slice::from_raw_parts(
+                denied_globs_json_utf8,
+                denied_globs_json_len,
+            )) else {
+                return CowrieError::InvalidUtf8.code();
+            };
+            let Ok(crate::canonical::Value::Array(arr)) =
+                crate::canonical::parse_plain_json_to_value(dg_str)
+            else {
+                return CowrieError::InvalidContract.code();
+            };
+            for item in arr {
+                if let Some(s) = item.as_str() {
+                    denied_globs.push(s.to_string());
+                } else {
+                    return CowrieError::InvalidContract.code();
+                }
+            }
+        }
+        let pinned = match crate::lease::host::pin_canonical_workspace_root(ws_str) {
+            Ok(p) => p,
+            Err(d) => {
+                let obj = crate::canonical::Value::Map(vec![
+                    ("allowed_t1".to_string(), crate::canonical::Value::Bool(false)),
+                    ("code".to_string(), crate::canonical::Value::Str(d.code.to_string())),
+                    ("detail".to_string(), crate::canonical::Value::Str(d.detail)),
+                    ("reason".to_string(), crate::canonical::Value::Str(d.reason.to_string())),
+                ]);
+                *out_json = CowrieBuf::from_string(crate::canonical::value_to_plain_json(&obj));
+                return 0;
+            }
+        };
+        let obj = match crate::lease::host::inspect_workspace_write_path(
+            &pinned,
+            raw_str,
+            &denied_globs,
+            &[],
+            &[],
+        ) {
+            Ok((res, surf_opt)) => crate::canonical::Value::Map(vec![
+                ("allowed_t1".to_string(), crate::canonical::Value::Bool(surf_opt.is_none())),
+                ("canonical_rel".to_string(), crate::canonical::Value::Str(res.canonical_rel)),
+                ("requested_rel".to_string(), crate::canonical::Value::Str(res.requested_rel)),
+                (
+                    "t2_surface".to_string(),
+                    match surf_opt {
+                        Some(s) => crate::canonical::Value::Str(s.to_string()),
+                        None => crate::canonical::Value::Null,
+                    },
+                ),
+            ]),
+            Err(d) => crate::canonical::Value::Map(vec![
+                ("allowed_t1".to_string(), crate::canonical::Value::Bool(false)),
+                ("code".to_string(), crate::canonical::Value::Str(d.code.to_string())),
+                ("detail".to_string(), crate::canonical::Value::Str(d.detail)),
+                ("reason".to_string(), crate::canonical::Value::Str(d.reason.to_string())),
+            ]),
+        };
+        *out_json = CowrieBuf::from_string(crate::canonical::value_to_plain_json(&obj));
+        0
+    })
+}
+
 #[cfg(unix)]
 mod unix_wal_zm_ffi {
 use super::*;
