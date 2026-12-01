@@ -19,7 +19,7 @@ use crate::ed25519::{
     ed25519_verify_strict, CapabilityTokenV2, DeclassificationToken,
 };
 use crate::evidence::verify_evidence_bundle_offline;
-#[cfg(unix)]
+#[cfg(all(unix, feature = "ivf"))]
 use crate::ivf::{ColocatedIvfReader, IvfSearchHit};
 use crate::lens::{
     alpha_handle, extract_field_json, project_r0, project_r1, project_r2, project_r2_compact,
@@ -34,7 +34,7 @@ use crate::shard::{fingerprint_model_file, save_statepage_atomic_ext, MappedStat
 use crate::trust::{is_tainted, propagate_authority};
 #[cfg(unix)]
 use crate::wal::WalStore;
-#[cfg(unix)]
+#[cfg(all(unix, feature = "zonemap"))]
 use crate::zonemap::ZonedShardReader;
 use crate::CowrieError;
 
@@ -964,6 +964,77 @@ pub unsafe extern "C" fn cowrie_statepage_open_strict(
     })
 }
 
+/// Read-only O(1) StatePage metadata + HMAC + pin probe (reads ONLY Page 0 + 94B EOF footer via `pread`).
+/// NEVER mmaps or exposes payload bytes; intended strictly for scheduler cache-hit checks before
+/// `cowrie_statepage_open_strict` performs full Merkle payload verification in the worker load path.
+#[no_mangle]
+pub unsafe extern "C" fn cowrie_statepage_probe_header(
+    path_cstr: *const c_char,
+    expected_model_sha_cstr: *const c_char,
+    expected_doc_cid_cstr: *const c_char,
+    expected_runtime_id_cstr: *const c_char,
+    expected_kv_quant: c_int,
+    expected_ssm_dtype: c_int,
+    out_ctx_tokens: *mut u32,
+    out_state_len: *mut u64,
+) -> c_int {
+    ffi_code(|| {
+        if path_cstr.is_null()
+            || expected_model_sha_cstr.is_null()
+            || expected_doc_cid_cstr.is_null()
+            || expected_runtime_id_cstr.is_null()
+        {
+            return CowrieError::InvalidContract.code();
+        }
+        let path = match CStr::from_ptr(path_cstr).to_str() {
+            Ok(s) if !s.is_empty() => Path::new(s),
+            Ok(_) => return CowrieError::InvalidContract.code(),
+            Err(_) => return CowrieError::InvalidUtf8.code(),
+        };
+        let exp_model = match CStr::from_ptr(expected_model_sha_cstr).to_str() {
+            Ok(s) if !s.is_empty() => s,
+            Ok(_) => return CowrieError::InvalidContract.code(),
+            Err(_) => return CowrieError::InvalidUtf8.code(),
+        };
+        let exp_doc = match CStr::from_ptr(expected_doc_cid_cstr).to_str() {
+            Ok(s) if !s.is_empty() => s,
+            Ok(_) => return CowrieError::InvalidContract.code(),
+            Err(_) => return CowrieError::InvalidUtf8.code(),
+        };
+        let exp_rt = match CStr::from_ptr(expected_runtime_id_cstr).to_str() {
+            Ok(s) if !s.is_empty() => s,
+            Ok(_) => return CowrieError::InvalidContract.code(),
+            Err(_) => return CowrieError::InvalidUtf8.code(),
+        };
+        if expected_kv_quant > 255 || expected_ssm_dtype > 255 {
+            return CowrieError::InvalidContract.code();
+        }
+        let exp_kvq = if expected_kv_quant < 0 { None } else { Some(expected_kv_quant as u8) };
+        let exp_ssm = if expected_ssm_dtype < 0 { None } else { Some(expected_ssm_dtype as u8) };
+
+        match crate::shard::probe_statepage_header_strict(
+            path,
+            Some(exp_model),
+            Some(exp_doc),
+            Some(exp_rt),
+            exp_kvq,
+            exp_ssm,
+            None,
+        ) {
+            Ok(meta) => {
+                if !out_ctx_tokens.is_null() {
+                    *out_ctx_tokens = meta.ctx_tokens;
+                }
+                if !out_state_len.is_null() {
+                    *out_state_len = meta.state_len;
+                }
+                0
+            }
+            Err(e) => e.code(),
+        }
+    })
+}
+
 #[no_mangle]
 pub unsafe extern "C" fn cowrie_statepage_data(handle: *const CowrieStatePageHandle) -> *const u8 {
     if handle.is_null() { return ptr::null(); }
@@ -1056,7 +1127,7 @@ pub unsafe extern "C" fn cowrie_sha256_hex(data: *const u8, len: usize, out_hex_
 // CO-LOCATED 16 KB IVF-INT8 (`CWIV`) C-ABI
 // =========================================================================
 
-#[cfg(unix)]
+#[cfg(all(unix, feature = "ivf"))]
 mod unix_ivf_ffi {
 use super::*;
 
@@ -1138,7 +1209,7 @@ pub unsafe extern "C" fn cowrie_ivf_close(handle: *mut CowrieIvfHandle) {
 }
 
 } // mod unix_ivf_ffi
-#[cfg(unix)]
+#[cfg(all(unix, feature = "ivf"))]
 pub use unix_ivf_ffi::*;
 
 // =========================================================================
@@ -1223,6 +1294,9 @@ pub unsafe extern "C" fn cowrie_evidence_verify_bundle(
     out_json: *mut CowrieBuf,
 ) -> c_int {
     ffi_code(|| {
+        if !out_json.is_null() {
+            *out_json = CowrieBuf::empty();
+        }
         if bundle_ptr.is_null() || bundle_len == 0 || root_pubkey_32.is_null() {
             return CowrieError::InvalidContract.code();
         }
@@ -1302,6 +1376,47 @@ pub unsafe extern "C" fn cowrie_declassify_verify(
             Ok(()) => 0,
             Err(e) => e.code(),
         }
+    })
+}
+
+/// Compute the deterministic 32-byte session taint root (`SHA-256("COWRIE_TAINT_SET_V1\0" || sorted_unique_cids)`)
+/// and/or its 34-byte domain-separated CID (`0x53 0x20 || root_32`) over `cid_count` concatenated 34-byte CIDs.
+#[no_mangle]
+pub unsafe extern "C" fn cowrie_session_taint_root(
+    cids_34_flat: *const u8,
+    cid_count: usize,
+    out_root_32: *mut u8,
+    out_root_cid_34: *mut u8,
+) -> c_int {
+    ffi_code(|| {
+        if cids_34_flat.is_null()
+            || cid_count == 0
+            || (out_root_32.is_null() && out_root_cid_34.is_null())
+        {
+            return CowrieError::InvalidContract.code();
+        }
+        let Some(total_bytes) = cid_count.checked_mul(34) else {
+            return CowrieError::AllocLimit.code();
+        };
+        let raw = std::slice::from_raw_parts(cids_34_flat, total_bytes);
+        let mut cids = Vec::with_capacity(cid_count);
+        for chunk in raw.chunks_exact(34) {
+            let mut c = [0u8; 34];
+            c.copy_from_slice(chunk);
+            cids.push(c);
+        }
+        let root_32 = crate::ed25519::compute_session_taint_root(&cids);
+        if !out_root_32.is_null() {
+            ptr::copy_nonoverlapping(root_32.as_ptr(), out_root_32, 32);
+        }
+        if !out_root_cid_34.is_null() {
+            let mut cid_34 = [0u8; 34];
+            cid_34[0] = crate::ed25519::TAINT_SET_CID_PREFIX[0];
+            cid_34[1] = crate::ed25519::TAINT_SET_CID_PREFIX[1];
+            cid_34[2..34].copy_from_slice(&root_32);
+            ptr::copy_nonoverlapping(cid_34.as_ptr(), out_root_cid_34, 34);
+        }
+        0
     })
 }
 
@@ -1645,6 +1760,14 @@ pub unsafe extern "C" fn cowrie_wal_close(handle: *mut CowrieWalHandle) {
     }));
 }
 
+} // mod unix_wal_ffi
+#[cfg(unix)]
+pub use unix_wal_zm_ffi::*;
+
+#[cfg(all(unix, feature = "zonemap"))]
+mod unix_zm_ffi {
+use super::*;
+
 #[repr(C)]
 pub struct CowrieZonedInput {
     pub primary_key: i64,
@@ -1796,6 +1919,6 @@ pub unsafe extern "C" fn cowrie_zoned_close(handle: *mut CowrieZonedHandle) {
     }));
 }
 
-} // mod unix_wal_zm_ffi
-#[cfg(unix)]
-pub use unix_wal_zm_ffi::*;
+} // mod unix_zm_ffi
+#[cfg(all(unix, feature = "zonemap"))]
+pub use unix_zm_ffi::*;

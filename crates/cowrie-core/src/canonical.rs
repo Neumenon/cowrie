@@ -140,13 +140,14 @@ pub fn checked_tensor_min_bytes(dtype: u8, dims: &[u64]) -> Result<u64, CowrieEr
 }
 
 /// Canonical logical value tree for Plane A frames.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug)]
 pub enum Value {
     Null,
     Bool(bool),
     Int(i64),
     Uint(u64),
-    /// Stored as exact canonical IEEE-754 little-endian bits for exact bijective Eq.
+    /// Stored as IEEE-754 little-endian bits; `PartialEq`/`Eq` compare `canonicalize_f64_bits`
+    /// so `-0.0` == `+0.0` and all NaN payloads compare equal in memory as on the wire.
     FloatBits(u64),
     Str(String),
     Bytes(Vec<u8>),
@@ -161,6 +162,31 @@ pub enum Value {
     },
 }
 
+impl PartialEq for Value {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Value::Null, Value::Null) => true,
+            (Value::Bool(a), Value::Bool(b)) => a == b,
+            (Value::Int(a), Value::Int(b)) => a == b,
+            (Value::Uint(a), Value::Uint(b)) => a == b,
+            (Value::FloatBits(a), Value::FloatBits(b)) => {
+                canonicalize_f64_bits(*a) == canonicalize_f64_bits(*b)
+            }
+            (Value::Str(a), Value::Str(b)) => a == b,
+            (Value::Bytes(a), Value::Bytes(b)) => a == b,
+            (Value::Array(a), Value::Array(b)) => a == b,
+            (Value::Map(a), Value::Map(b)) => a == b,
+            (
+                Value::TensorRef { arena_idx: a1, dtype: d1, dims: ds1, space: s1 },
+                Value::TensorRef { arena_idx: a2, dtype: d2, dims: ds2, space: s2 },
+            ) => a1 == a2 && d1 == d2 && ds1 == ds2 && s1 == s2,
+            _ => false,
+        }
+    }
+}
+
+impl Eq for Value {}
+
 impl Value {
     pub fn from_f64(x: f64) -> Self {
         Self::FloatBits(canonicalize_f64_bits(x.to_bits()))
@@ -168,7 +194,7 @@ impl Value {
 
     pub fn as_f64(&self) -> Option<f64> {
         match self {
-            Value::FloatBits(b) => Some(f64::from_bits(*b)),
+            Value::FloatBits(b) => Some(f64::from_bits(canonicalize_f64_bits(*b))),
             _ => None,
         }
     }
@@ -1139,6 +1165,7 @@ fn parse_json_impl(input: &str, promote_sentinels: bool) -> Result<Value, Cowrie
         b: &'a [u8],
         i: usize,
         promote_sentinels: bool,
+        used_bytes: usize,
     }
     impl<'a> Parser<'a> {
         fn ws(&mut self) {
@@ -1154,6 +1181,7 @@ fn parse_json_impl(input: &str, promote_sentinels: bool) -> Result<Value, Cowrie
             if self.i >= self.b.len() {
                 return Err(CowrieError::Truncated);
             }
+            charge_budget(&mut self.used_bytes, 32)?;
             match self.b[self.i] {
                 b'{' => {
                     self.i += 1;
@@ -1167,6 +1195,10 @@ fn parse_json_impl(input: &str, promote_sentinels: bool) -> Result<Value, Cowrie
                     loop {
                         self.ws();
                         let k = self.pstr()?;
+                        if k.len() > MAX_KEY_LEN {
+                            return Err(CowrieError::AllocLimit);
+                        }
+                        charge_budget(&mut self.used_bytes, 32)?;
                         if let Some(ref mut set) = seen {
                             if !set.insert(k.clone()) {
                                 return Err(CowrieError::DuplicateKey);
@@ -1311,14 +1343,14 @@ fn parse_json_impl(input: &str, promote_sentinels: bool) -> Result<Value, Cowrie
                         return Err(CowrieError::Truncated);
                     }
                     match self.b[self.i] {
-                        b'"' => s.push('"'),
-                        b'\\' => s.push('\\'),
-                        b'/' => s.push('/'),
-                        b'b' => s.push('\u{0008}'),
-                        b'f' => s.push('\u{000C}'),
-                        b'n' => s.push('\n'),
-                        b'r' => s.push('\r'),
-                        b't' => s.push('\t'),
+                        b'"' => { charge_budget(&mut self.used_bytes, 1)?; s.push('"'); }
+                        b'\\' => { charge_budget(&mut self.used_bytes, 1)?; s.push('\\'); }
+                        b'/' => { charge_budget(&mut self.used_bytes, 1)?; s.push('/'); }
+                        b'b' => { charge_budget(&mut self.used_bytes, 1)?; s.push('\u{0008}'); }
+                        b'f' => { charge_budget(&mut self.used_bytes, 1)?; s.push('\u{000C}'); }
+                        b'n' => { charge_budget(&mut self.used_bytes, 1)?; s.push('\n'); }
+                        b'r' => { charge_budget(&mut self.used_bytes, 1)?; s.push('\r'); }
+                        b't' => { charge_budget(&mut self.used_bytes, 1)?; s.push('\t'); }
                         b'u' => {
                             if self.i + 5 > self.b.len() {
                                 return Err(CowrieError::Truncated);
@@ -1353,9 +1385,13 @@ fn parse_json_impl(input: &str, promote_sentinels: bool) -> Result<Value, Cowrie
                                 }
                                 self.i += 6;
                                 let full = 0x10000 + (((cp - 0xD800) << 10) | (cp2 - 0xDC00));
-                                s.push(char::from_u32(full).ok_or(CowrieError::InvalidJson)?);
+                                let ch = char::from_u32(full).ok_or(CowrieError::InvalidJson)?;
+                                charge_budget(&mut self.used_bytes, ch.len_utf8())?;
+                                s.push(ch);
                             } else {
-                                s.push(char::from_u32(cp).ok_or(CowrieError::InvalidJson)?);
+                                let ch = char::from_u32(cp).ok_or(CowrieError::InvalidJson)?;
+                                charge_budget(&mut self.used_bytes, ch.len_utf8())?;
+                                s.push(ch);
                             }
                         }
                         _ => return Err(CowrieError::InvalidJson),
@@ -1371,6 +1407,7 @@ fn parse_json_impl(input: &str, promote_sentinels: bool) -> Result<Value, Cowrie
                     }
                     let chunk = std::str::from_utf8(&self.b[st..self.i])
                         .map_err(|_| CowrieError::InvalidUtf8)?;
+                    charge_budget(&mut self.used_bytes, chunk.len())?;
                     s.push_str(chunk);
                 }
             }
@@ -1386,6 +1423,7 @@ fn parse_json_impl(input: &str, promote_sentinels: bool) -> Result<Value, Cowrie
         b: input.as_bytes(),
         i: 0,
         promote_sentinels,
+        used_bytes: 0,
     };
     let val = p.parse(0, true)?;
     p.ws();
@@ -1458,7 +1496,7 @@ fn value_to_json_impl(v: &Value, lossless_sentinels: bool) -> String {
             Value::Int(n) => out.push_str(&n.to_string()),
             Value::Uint(u) => out.push_str(&u.to_string()),
             Value::FloatBits(bits) => {
-                let f = f64::from_bits(*bits);
+                let f = f64::from_bits(canonicalize_f64_bits(*bits));
                 if f.is_finite() {
                     let s = format!("{}", f);
                     out.push_str(&s);

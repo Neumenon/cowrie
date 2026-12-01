@@ -1272,6 +1272,209 @@ impl Drop for MappedStatePage {
     }
 }
 
+/// Read-only O(1) metadata + HMAC + pin probe for scheduler hit checks:
+/// Reads ONLY Page 0 (`16 KB`) and the 94-byte Plane D EOF footer via `pread` (`O_NOFOLLOW`, owner/mode
+/// verified), enforces HMAC-SHA256 first, validates alignment/length/footer framing and caller pins,
+/// and NEVER mmaps the state slab or exposes a data pointer. Full payload Merkle verification remains
+/// unconditionally mandatory on `MappedStatePage::open_verified_strict` before loading any tensor bytes.
+#[cfg(unix)]
+pub fn probe_statepage_header_strict(
+    path: &Path,
+    expected_model_sha: Option<&str>,
+    expected_doc_cid: Option<&str>,
+    expected_runtime_id: Option<&str>,
+    expected_kv_quant: Option<u8>,
+    expected_ssm_dtype: Option<u8>,
+    explicit_hmac_key: Option<&[u8]>,
+) -> Result<StatePageMeta, CowrieError> {
+    if matches!(expected_model_sha, Some(""))
+        || matches!(expected_doc_cid, Some(""))
+        || matches!(expected_runtime_id, Some(""))
+    {
+        return Err(CowrieError::InvalidContract);
+    }
+    let file = OpenOptions::new()
+        .read(true)
+        .custom_flags(sys::O_NOFOLLOW)
+        .open(path)
+        .map_err(|_| CowrieError::IoError)?;
+    let fmeta = file.metadata().map_err(|_| CowrieError::IoError)?;
+    if !fmeta.file_type().is_file() {
+        return Err(CowrieError::InvalidContract);
+    }
+    let euid = unsafe { sys::geteuid() };
+    if fmeta.uid() != euid && fmeta.uid() != 0 {
+        return Err(CowrieError::InvalidContract);
+    }
+    if (fmeta.mode() & 0o022) != 0 {
+        return Err(CowrieError::InvalidContract);
+    }
+    let total_len = u64_to_usize(fmeta.len())?;
+    if total_len < PAGE_ALIGN + STATEPAGE_FOOTER_BYTES {
+        return Err(CowrieError::Truncated);
+    }
+
+    let mut page0 = vec![0u8; PAGE_ALIGN];
+    file.read_exact_at(&mut page0, 0)
+        .map_err(|_| CowrieError::IoError)?;
+    let mut footer = [0u8; STATEPAGE_FOOTER_BYTES];
+    file.read_exact_at(&mut footer, (total_len - STATEPAGE_FOOTER_BYTES) as u64)
+        .map_err(|_| CowrieError::IoError)?;
+
+    let hdr_snap = &page0[0..340];
+    let hmac_flag = hdr_snap[75];
+    let env_key = if explicit_hmac_key.is_none() { env_hmac_key() } else { None };
+    let active_key: Option<&[u8]> = explicit_hmac_key.or(env_key.as_deref());
+
+    let hmac_present = match (active_key, hmac_flag) {
+        (Some(k), HMAC_FLAG_PRESENT) => {
+            let expected_mac = hmac_sha256(k, &hdr_snap[0..308]);
+            let stored_mac: &[u8; 32] = hdr_snap[308..340].try_into().unwrap();
+            if !ct_eq_32(&expected_mac, stored_mac) {
+                return Err(CowrieError::AuthMacMismatch);
+            }
+            true
+        }
+        (Some(_), _) | (None, HMAC_FLAG_PRESENT) => {
+            return Err(CowrieError::AuthMacMismatch);
+        }
+        (None, 0) => {
+            if hdr_snap[308..340].iter().any(|&b| b != 0) {
+                return Err(CowrieError::NonZeroPad);
+            }
+            false
+        }
+        (None, _) => {
+            return Err(CowrieError::NonCanonicalFlags);
+        }
+    };
+
+    let mut hdr_and_trailer = [0u8; 76];
+    hdr_and_trailer[0..64].copy_from_slice(&hdr_snap[0..64]);
+    hdr_and_trailer[64..76].copy_from_slice(&footer[STATEPAGE_FOOTER_BYTES - 12..]);
+    let hdr = parse_shard_header(&hdr_and_trailer)?;
+    if hdr.flags != FLAG_STATEPAGE
+        || hdr.frame_count != 0
+        || hdr.tensor_count != 1
+        || hdr.plane_a_off != 64
+        || hdr.plane_a_len != 276
+    {
+        return Err(CowrieError::InvalidContract);
+    }
+    if &hdr_snap[64..68] != STATEPAGE_META_MAGIC {
+        return Err(CowrieError::BadMagic);
+    }
+    let ctx_tokens = u32::from_le_bytes(hdr_snap[68..72].try_into().unwrap());
+    let kv_quant = hdr_snap[72];
+    let ssm_dtype = hdr_snap[73];
+    let hash_mode = hdr_snap[74];
+    if hash_mode > HASH_MODE_PARALLEL_MERKLE_4M
+        || hdr_snap[76..80].iter().any(|&b| b != 0)
+        || hdr_snap[306..308].iter().any(|&b| b != 0)
+    {
+        return Err(CowrieError::NonCanonicalFlags);
+    }
+    if page0[340..PAGE_ALIGN].iter().any(|&b| b != 0) {
+        return Err(CowrieError::NonZeroPad);
+    }
+
+    let state_offset = u64::from_le_bytes(hdr_snap[80..88].try_into().unwrap());
+    let state_len = u64::from_le_bytes(hdr_snap[88..96].try_into().unwrap());
+    if state_offset != PAGE_ALIGN as u64 || state_offset != hdr.plane_c_off {
+        return Err(CowrieError::UnalignedArena);
+    }
+    let state_off_usize = u64_to_usize(state_offset)?;
+    let state_len_usize = u64_to_usize(state_len)?;
+    let end = state_off_usize
+        .checked_add(state_len_usize)
+        .ok_or(CowrieError::Truncated)?;
+    let pad_end = checked_align_16kb(end).map_err(|_| CowrieError::Truncated)?;
+    if pad_end
+        .checked_add(STATEPAGE_FOOTER_BYTES)
+        .map_or(true, |tot| tot != total_len)
+    {
+        return Err(CowrieError::Truncated);
+    }
+    if hdr.plane_c_len != (pad_end - state_off_usize) as u64 || hdr.footer_off != pad_end as u64 {
+        return Err(CowrieError::InvalidContract);
+    }
+    if !is_lower_hex_64(&hdr_snap[96..160])
+        || !is_lower_hex_64(&hdr_snap[160..224])
+        || !is_lower_hex_64(&hdr_snap[224..288])
+    {
+        return Err(CowrieError::InvalidContract);
+    }
+    let model_sha = std::str::from_utf8(&hdr_snap[96..160]).unwrap().to_string();
+    let doc_cid = std::str::from_utf8(&hdr_snap[160..224]).unwrap().to_string();
+    let state_sha = std::str::from_utf8(&hdr_snap[224..288]).unwrap().to_string();
+
+    let f_toff = u64::from_le_bytes(footer[0..8].try_into().unwrap());
+    let f_tlen = u64::from_le_bytes(footer[8..16].try_into().unwrap());
+    let f_merkle: [u8; 32] = footer[16..48].try_into().unwrap();
+    let f_mroot: [u8; 34] = footer[48..82].try_into().unwrap();
+    if f_toff != state_offset || f_tlen != state_len {
+        return Err(CowrieError::CorruptTrailer);
+    }
+    if hash_mode == HASH_MODE_PARALLEL_MERKLE_4M && to_hex(&f_merkle) != state_sha {
+        return Err(CowrieError::RootMismatch);
+    }
+    let exp_mroot = shard_merkle_root_from_leaves(&[], &[tensor_merkle_leaf(state_len, &f_merkle)]);
+    if f_mroot != exp_mroot {
+        return Err(CowrieError::RootMismatch);
+    }
+
+    let rt_slice = &hdr_snap[288..304];
+    let rt_end = rt_slice.iter().position(|&b| b == 0).unwrap_or(16);
+    if rt_slice[rt_end..].iter().any(|&b| b != 0)
+        || rt_slice[..rt_end].iter().any(|&b| b < 0x20 || b >= 0x7F)
+    {
+        return Err(CowrieError::InvalidContract);
+    }
+    let runtime_id = std::str::from_utf8(&rt_slice[..rt_end]).unwrap().to_string();
+    let layout_ver = u16::from_le_bytes(hdr_snap[304..306].try_into().unwrap());
+
+    if let Some(exp_model) = expected_model_sha {
+        if model_sha != exp_model {
+            return Err(CowrieError::ModelMismatch);
+        }
+    }
+    if let Some(exp_doc) = expected_doc_cid {
+        if doc_cid != exp_doc {
+            return Err(CowrieError::InvalidContract);
+        }
+    }
+    if let Some(exp_rt) = expected_runtime_id {
+        if runtime_id != exp_rt {
+            return Err(CowrieError::RuntimeMismatch);
+        }
+    }
+    if let Some(exp_kvq) = expected_kv_quant {
+        if kv_quant != exp_kvq {
+            return Err(CowrieError::KvQuantMismatch);
+        }
+    }
+    if let Some(exp_ssm) = expected_ssm_dtype {
+        if ssm_dtype != exp_ssm {
+            return Err(CowrieError::SsmDtypeMismatch);
+        }
+    }
+
+    Ok(StatePageMeta {
+        model_sha,
+        doc_cid,
+        state_sha,
+        runtime_id,
+        layout_ver,
+        hmac_present,
+        ctx_tokens,
+        kv_quant,
+        ssm_dtype,
+        hash_mode,
+        state_offset,
+        state_len,
+    })
+}
+
 /// Evict a file from the Linux OS page cache (`POSIX_FADV_DONTNEED`) for cold NVMe benchmarking.
 /// No-op on non-Linux Unix targets (e.g., macOS Apple Silicon).
 #[cfg(unix)]

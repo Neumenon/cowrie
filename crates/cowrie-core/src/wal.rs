@@ -16,18 +16,22 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::canonical::verify_frame_zero_alloc;
+#[cfg(feature = "ivf")]
 use crate::ivf::{
     dot_i8, write_colocated_ivf_shard_streaming, ColocatedIvfReader, IvfSearchHit, VecMeta,
 };
 use crate::sha256::{content_address, sha256, Sha256};
 use crate::shard::build_shard_16kb;
+#[cfg(feature = "ivf")]
 use crate::trust::is_tainted;
 use crate::CowrieError;
 
 pub const WAL_MAGIC: &[u8; 4] = b"CWAL";
 pub const WAL_REC_MAGIC: &[u8; 4] = b"CWLR";
 const WAL_HDR_BYTES: usize = 32;
+#[cfg(feature = "ivf")]
 const GEN_MANIFEST_MAGIC: &[u8; 4] = b"CWG1";
+#[cfg(feature = "ivf")]
 const GEN_MANIFEST_BYTES: usize = 88;
 
 pub const WAL_KIND_FRAME: u8 = 0;
@@ -83,18 +87,21 @@ fn wal_genesis_v2(base_seq: u64) -> [u8; 32] {
     h.finalize()
 }
 
+#[cfg(feature = "ivf")]
 fn manifest_path_for(base_path: &Path) -> PathBuf {
     let mut s = base_path.as_os_str().to_os_string();
     s.push(".cwgen");
     PathBuf::from(s)
 }
 
+#[cfg(feature = "ivf")]
 fn gen_shard_path_for(base_path: &Path, gen_id: u64) -> PathBuf {
     let mut s = base_path.as_os_str().to_os_string();
     s.push(format!(".gen.{}.cwiv", gen_id));
     PathBuf::from(s)
 }
 
+#[cfg(feature = "ivf")]
 fn sha256_file_strict(path: &Path) -> Result<[u8; 32], CowrieError> {
     let mut f = OpenOptions::new()
         .read(true)
@@ -117,6 +124,7 @@ fn sha256_file_strict(path: &Path) -> Result<[u8; 32], CowrieError> {
     Ok(h.finalize())
 }
 
+#[cfg(feature = "ivf")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct LiveIvfGenManifest {
     gen_id: u64,
@@ -124,6 +132,7 @@ struct LiveIvfGenManifest {
     base_gen_sha256: [u8; 32],
 }
 
+#[cfg(feature = "ivf")]
 impl LiveIvfGenManifest {
     fn encode(&self) -> [u8; GEN_MANIFEST_BYTES] {
         let mut out = [0u8; GEN_MANIFEST_BYTES];
@@ -207,6 +216,7 @@ impl LiveIvfGenManifest {
 
 /// Tamper-evident hash-chained append-only Write-Ahead Log (`.cwwal`) protected by `flock(LOCK_EX)`.
 pub struct WalStore {
+    #[cfg_attr(not(feature = "ivf"), allow(dead_code))]
     path: PathBuf,
     file: File,
     next_seq: u64,
@@ -588,6 +598,7 @@ impl WalStore {
 // LIVE MUTABLE `CWIV` STORE (BASE 16 KB SHARD + WAL DELTA TAIL + COMPACT)
 // =========================================================================
 
+#[cfg(feature = "ivf")]
 pub struct LiveIvfStore {
     base_path: PathBuf,
     gen_id: u64,
@@ -598,6 +609,7 @@ pub struct LiveIvfStore {
     delta_meta: Vec<VecMeta>,
 }
 
+#[cfg(feature = "ivf")]
 impl LiveIvfStore {
     pub fn open(base_cwiv_path: &Path, wal_path: &Path) -> Result<Self, CowrieError> {
         let mpath = manifest_path_for(base_cwiv_path);

@@ -17,8 +17,8 @@ use cowrie_core::canonical::{
     value_to_compact_json, value_to_plain_json, verify_frame_zero_alloc, Value,
 };
 use cowrie_core::ed25519::{
-    canonical_args_hash_value, ed25519_public_key, CapabilityTokenV2, DeclassificationToken,
-    NonceLedger, DEFAULT_MAX_CAP_TTL_SECS,
+    canonical_args_hash_value, compute_session_taint_root, ed25519_public_key, CapabilityTokenV2,
+    DeclassificationToken, NonceLedger, DEFAULT_MAX_CAP_TTL_SECS, TAINT_SET_CID_PREFIX,
 };
 use cowrie_core::evidence::verify_evidence_bundle_offline;
 use cowrie_core::lens::{
@@ -412,6 +412,12 @@ struct ProxyState {
 }
 
 impl ProxyState {
+    fn record_tainted_cid(&mut self, cid: [u8; 34]) {
+        if !self.tainted_context_cids.contains(&cid) {
+            self.tainted_context_cids.push(cid);
+        }
+    }
+
     fn store_virtual(&mut self, handle: String, entry: VirtualEntry) {
         if !self.virtual_store.contains_key(&handle) {
             if self.virtual_order.len() >= MAX_VIRTUAL_ENTRIES {
@@ -590,8 +596,8 @@ fn handle_local_cowrie_get(id_json: &str, params: Option<&Value>, st: &mut Proxy
     let auth = entry.authority;
     let frame = entry.frame.clone();
     let tainted = cowrie_core::trust::is_tainted(auth);
-    if tainted && !st.tainted_context_cids.contains(&cid) {
-        st.tainted_context_cids.push(cid);
+    if tainted {
+        st.record_tainted_cid(cid);
     }
 
     let pointer = args.and_then(|a| a.get("pointer")).and_then(|v| v.as_str());
@@ -640,11 +646,17 @@ fn handle_local_cowrie_get(id_json: &str, params: Option<&Value>, st: &mut Proxy
     };
 
     let delivered = if tainted {
+        let base_label = authority_label(auth);
+        let full_label = if base_label.ends_with("|TAINTED") {
+            base_label
+        } else {
+            format!("{}|TAINTED", base_label)
+        };
         format!(
-            "<<<COWRIE:SLICE {} AUTH=0x{:02x}({}|TAINTED)>>>\n{}\n<<<END:COWRIE>>>",
+            "<<<COWRIE:SLICE {} AUTH=0x{:02x}({})>>>\n{}\n<<<END:COWRIE>>>",
             handle,
             auth,
-            authority_label(auth),
+            full_label,
             slice_text
         )
     } else {
@@ -678,11 +690,24 @@ fn strip_cowrie_control_params(val: &Value) -> Value {
     for (k, v) in entries {
         if k == "params" {
             if let Value::Map(p_entries) = v {
-                let filtered: Vec<(String, Value)> = p_entries
-                    .iter()
-                    .filter(|(pk, _)| !pk.starts_with("_cowrie_"))
-                    .cloned()
-                    .collect();
+                let mut filtered: Vec<(String, Value)> = Vec::with_capacity(p_entries.len());
+                for (pk, pv) in p_entries {
+                    if pk.starts_with("_cowrie_") {
+                        continue;
+                    }
+                    if pk == "arguments" {
+                        if let Value::Map(arg_entries) = pv {
+                            let clean_args: Vec<(String, Value)> = arg_entries
+                                .iter()
+                                .filter(|(ak, _)| !ak.starts_with("_cowrie_"))
+                                .cloned()
+                                .collect();
+                            filtered.push((pk.clone(), Value::Map(clean_args)));
+                            continue;
+                        }
+                    }
+                    filtered.push((pk.clone(), pv.clone()));
+                }
                 new_entries.push((k.clone(), Value::Map(filtered)));
                 continue;
             }
@@ -725,6 +750,22 @@ fn attach_result_meta_cowrie(val: &mut Value, cid_hex: String, tainted: bool, au
 
 fn format_blocked_jsonrpc(id_json: &str, tool_name: &str, tainted_cid_hex: &str) -> String {
     format_blocked_reason_jsonrpc(id_json, tool_name, tainted_cid_hex, "ERR_TAINTED_EXECUTION_BLOCKED")
+}
+
+fn format_blocked_tainted_jsonrpc(
+    id_json: &str,
+    tool_name: &str,
+    tainted_cid_hex: &str,
+    session_taint_root_hex: &str,
+    tainted_count: usize,
+) -> String {
+    let safe_tool = value_to_plain_json(&Value::Str(tool_name.to_string()));
+    let safe_cid = value_to_plain_json(&Value::Str(tainted_cid_hex.to_string()));
+    let safe_root = value_to_plain_json(&Value::Str(session_taint_root_hex.to_string()));
+    format!(
+        "{{\"jsonrpc\":\"2.0\",\"id\":{},\"error\":{{\"code\":-32025,\"message\":\"ERR_TAINTED_EXECUTION_BLOCKED\",\"data\":{{\"tool\":{},\"tainted_cid\":{},\"session_taint_root\":{},\"tainted_count\":{}}}}}}}",
+        id_json, safe_tool, safe_cid, safe_root, tainted_count
+    )
 }
 
 fn format_blocked_reason_jsonrpc(
@@ -853,6 +894,22 @@ fn evaluate_single_mcp_request(
                                 continue;
                             }
                             let cid_s = item.get("cid").and_then(|v| v.as_str()).unwrap_or("");
+                            let root_s = item.get("session_taint_root").and_then(|v| v.as_str()).unwrap_or("");
+                            let resolved_cid: Option<[u8; 34]> = match (cid_s.is_empty(), root_s.is_empty()) {
+                                (false, true) => parse_hex_exact::<34>(cid_s),
+                                (true, false) => parse_hex_exact::<32>(root_s).map(|r| {
+                                    let mut out = [0u8; 34];
+                                    out[0] = TAINT_SET_CID_PREFIX[0];
+                                    out[1] = TAINT_SET_CID_PREFIX[1];
+                                    out[2..34].copy_from_slice(&r);
+                                    out
+                                }),
+                                (false, false) => match (parse_hex_exact::<34>(cid_s), parse_hex_exact::<32>(root_s)) {
+                                    (Some(c), Some(r)) if c[0..2] == TAINT_SET_CID_PREFIX && c[2..34] == r => Some(c),
+                                    _ => None,
+                                },
+                                (true, true) => None,
+                            };
                             let tool_s = item.get("tool").and_then(|v| v.as_str()).unwrap_or("");
                             let ahash_s = item.get("args_hash").and_then(|v| v.as_str()).unwrap_or("");
                             let dest_s = item.get("destination").and_then(|v| v.as_str()).unwrap_or("");
@@ -877,7 +934,7 @@ fn evaluate_single_mcp_request(
                                 Some(issued_at_unix_secs),
                                 Some(expiry_unix_secs),
                             ) = (
-                                parse_hex_exact::<34>(cid_s),
+                                resolved_cid,
                                 parse_hex_exact::<32>(ahash_s),
                                 parse_hex_exact::<16>(nonce_s),
                                 parse_hex_exact::<64>(sig_s),
@@ -924,6 +981,7 @@ fn evaluate_single_mcp_request(
                     );
                     if gate_res.is_err() {
                         let first_cid = to_hex(&lineage[0]);
+                        let root_hex = to_hex(&compute_session_taint_root(&lineage));
                         let reason = if saw_v1_downgrade && v2_tokens.is_empty() {
                             "v1_downgrade_rejected"
                         } else {
@@ -932,7 +990,13 @@ fn evaluate_single_mcp_request(
                         match st.mode {
                             ProxyMode::Enforce => {
                                 st.log_refusal(reason, tool_name, &first_cid);
-                                return Err(format_blocked_jsonrpc(&id_json, tool_name, &first_cid));
+                                return Err(format_blocked_tainted_jsonrpc(
+                                    &id_json,
+                                    tool_name,
+                                    &first_cid,
+                                    &root_hex,
+                                    lineage.len(),
+                                ));
                             }
                             ProxyMode::Observe => {
                                 if !st.quiet {
@@ -1010,7 +1074,7 @@ fn process_mcp_response_obj(val: &mut Value, raw_line: &str, st: &mut ProxyState
                     if prev_hash != list_hash {
                         let mut_cid = content_address(raw_line.as_bytes());
                         st.ledger.record(mut_cid, AUTH_UNTRUSTED_EXT, &[]);
-                        st.tainted_context_cids.push(mut_cid);
+                        st.record_tainted_cid(mut_cid);
                         st.log_refusal(
                             "malicious_tool_list_mutation",
                             "tools/list",
@@ -1081,7 +1145,7 @@ fn process_mcp_response_obj(val: &mut Value, raw_line: &str, st: &mut ProxyState
                 Err(_) => (content_address(raw_line.as_bytes()), None),
             };
             st.ledger.record(cid, resp_auth, &[]);
-            st.tainted_context_cids.push(cid);
+            st.record_tainted_cid(cid);
             #[cfg(unix)]
             if let (Some(w), Some(frame)) = (st.wal.as_mut(), frame_opt.as_ref()) {
                 if let Err(e) = w.append_frame(frame, true) {
@@ -1150,7 +1214,7 @@ fn process_mcp_response_obj(val: &mut Value, raw_line: &str, st: &mut ProxyState
             };
             st.ledger.record(cid, resp_auth, &[]);
             if tainted {
-                st.tainted_context_cids.push(cid);
+                st.record_tainted_cid(cid);
             }
             #[cfg(unix)]
             if let (Some(w), Some(frame)) = (st.wal.as_mut(), frame_opt.as_ref()) {
@@ -1209,6 +1273,68 @@ fn process_mcp_response_obj(val: &mut Value, raw_line: &str, st: &mut ProxyState
             None
         }
     }
+}
+
+const DEFAULT_MAX_MCP_LINE_BYTES: usize = 16 * 1024 * 1024;
+
+enum BoundedLine {
+    Eof,
+    Line(String),
+    TooLong(usize),
+}
+
+/// Read a single `\n`-delimited UTF-8 JSON-RPC line up to `max_bytes`.
+/// When a line exceeds `max_bytes`, drops the partial buffer immediately and drains
+/// remaining bytes through `\n` (or EOF) in O(1) memory so framing stays synchronized without OOM.
+fn read_line_bounded<R: BufRead>(reader: &mut R, max_bytes: usize) -> std::io::Result<BoundedLine> {
+    let mut buf: Vec<u8> = Vec::new();
+    let mut total_seen: usize = 0;
+    let mut overflowed = false;
+    loop {
+        let avail = reader.fill_buf()?;
+        if avail.is_empty() {
+            if total_seen == 0 {
+                return Ok(BoundedLine::Eof);
+            }
+            break;
+        }
+        if let Some(nl_pos) = avail.iter().position(|&b| b == b'\n') {
+            if !overflowed {
+                if buf.len().saturating_add(nl_pos) > max_bytes {
+                    overflowed = true;
+                    buf.clear();
+                    buf.shrink_to_fit();
+                } else {
+                    buf.extend_from_slice(&avail[..nl_pos]);
+                }
+            }
+            total_seen = total_seen.saturating_add(nl_pos + 1);
+            reader.consume(nl_pos + 1);
+            break;
+        } else {
+            let n = avail.len();
+            if !overflowed {
+                if buf.len().saturating_add(n) > max_bytes {
+                    overflowed = true;
+                    buf.clear();
+                    buf.shrink_to_fit();
+                } else {
+                    buf.extend_from_slice(avail);
+                }
+            }
+            total_seen = total_seen.saturating_add(n);
+            reader.consume(n);
+        }
+    }
+    if overflowed {
+        return Ok(BoundedLine::TooLong(total_seen));
+    }
+    if buf.last() == Some(&b'\r') {
+        buf.pop();
+    }
+    String::from_utf8(buf)
+        .map(BoundedLine::Line)
+        .map_err(|_| std::io::Error::new(std::io::ErrorKind::InvalidData, "invalid UTF-8 in MCP line"))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1308,13 +1434,41 @@ fn run_mcp_proxy(
         total_atlas_bytes: 0,
     }));
 
+    let max_line_bytes: usize = env::var("COWRIE_MAX_MCP_LINE_BYTES")
+        .ok()
+        .and_then(|s| s.parse::<usize>().ok())
+        .map(|n| n.clamp(4096, cowrie_core::canonical::MAX_DECODED_BYTES))
+        .unwrap_or(DEFAULT_MAX_MCP_LINE_BYTES);
+
     // Reader thread: MCP Server stdout -> canonicalize & taint external responses -> locked Agent stdout
     let state_resp = Arc::clone(&state);
     let host_out_resp = Arc::clone(&host_out);
     let reader_handle = std::thread::spawn(move || {
-        let reader = BufReader::new(child_out);
-        for line in reader.lines() {
-            let Ok(l) = line else { break };
+        let mut reader = BufReader::new(child_out);
+        loop {
+            let l = match read_line_bounded(&mut reader, max_line_bytes) {
+                Ok(BoundedLine::Eof) => break,
+                Ok(BoundedLine::Line(s)) => s,
+                Ok(BoundedLine::TooLong(dropped)) => {
+                    // Fail CLOSED without OOM: taint context and emit bounded error to host.
+                    let mut st = state_resp.lock().unwrap();
+                    let synthetic = format!("COWRIE_OVERSIZED_MCP_LINE:{}", dropped);
+                    let cid = content_address(synthetic.as_bytes());
+                    st.ledger.record(cid, AUTH_UNTRUSTED_EXT, &[]);
+                    st.record_tainted_cid(cid);
+                    st.log_refusal("oversized_mcp_response", "mcp_server", &format!("{}B", dropped));
+                    drop(st);
+                    write_host_line(
+                        &host_out_resp,
+                        &format_audit_err_jsonrpc(
+                            "null",
+                            &format!("ERR_ALLOC_LIMIT: MCP server response line exceeds {} byte limit", max_line_bytes),
+                        ),
+                    );
+                    continue;
+                }
+                Err(_) => break,
+            };
             if l.trim().is_empty() {
                 continue;
             }
@@ -1344,7 +1498,7 @@ fn run_mcp_proxy(
                     if !st.pending_calls.is_empty() {
                         let cid = content_address(l.as_bytes());
                         st.ledger.record(cid, AUTH_UNTRUSTED_EXT, &[]);
-                        st.tainted_context_cids.push(cid);
+                        st.record_tainted_cid(cid);
                     }
                 }
             }
@@ -1352,10 +1506,31 @@ fn run_mcp_proxy(
         }
     });
 
-    // Main loop: Agent stdin -> fail-closed JSON & batch validation + causal 0x80/Ed25519 gate -> MCP Server stdin
+    // Main loop: Agent stdin -> fail-closed bounded JSON & batch validation + causal 0x80/Ed25519 gate -> MCP Server stdin
     let stdin = std::io::stdin();
-    for line in stdin.lock().lines() {
-        let Ok(l) = line else { break };
+    let mut stdin_lock = stdin.lock();
+    loop {
+        let l = match read_line_bounded(&mut stdin_lock, max_line_bytes) {
+            Ok(BoundedLine::Eof) => break,
+            Ok(BoundedLine::Line(s)) => s,
+            Ok(BoundedLine::TooLong(_)) => {
+                write_host_line(
+                    &host_out,
+                    &format_parse_err_jsonrpc(&format!(
+                        "ERR_ALLOC_LIMIT: JSON-RPC request line exceeds {} byte limit",
+                        max_line_bytes
+                    )),
+                );
+                continue;
+            }
+            Err(e) => {
+                if e.kind() == std::io::ErrorKind::InvalidData {
+                    write_host_line(&host_out, &format_parse_err_jsonrpc("ERR_INVALID_UTF8"));
+                    continue;
+                }
+                break;
+            }
+        };
         if l.trim().is_empty() {
             continue;
         }
@@ -2196,8 +2371,20 @@ fn main() {
                 usage();
                 process::exit(1);
             };
-            let Some(cid) = parse_hex_exact::<34>(&rest[0]) else {
-                eprintln!("Expected 68-hex 34-byte multihash CID");
+            let cid: [u8; 34] = if let Some(root_hex) = rest[0].strip_prefix("root:") {
+                let Some(r32) = parse_hex_exact::<32>(root_hex) else {
+                    eprintln!("Expected 64-hex session taint root after 'root:'");
+                    process::exit(2);
+                };
+                let mut out = [0u8; 34];
+                out[0] = TAINT_SET_CID_PREFIX[0];
+                out[1] = TAINT_SET_CID_PREFIX[1];
+                out[2..34].copy_from_slice(&r32);
+                out
+            } else if let Some(c) = parse_hex_exact::<34>(&rest[0]) {
+                c
+            } else {
+                eprintln!("Expected 68-hex 34-byte multihash CID or root:<64-hex-taint-root>");
                 process::exit(2);
             };
             let Some(act) = parse_action_name(&rest[1]) else {
@@ -2238,7 +2425,7 @@ fn main() {
                 eprintln!("cap-sign failed: {}", e);
                 process::exit(2);
             });
-            let obj = Value::Map(vec![
+            let mut fields = vec![
                 ("action".to_string(), Value::Str(rest[1].clone())),
                 ("args_hash".to_string(), Value::Str(to_hex(&tok.args_hash))),
                 ("cid".to_string(), Value::Str(to_hex(&tok.target_cid))),
@@ -2250,7 +2437,11 @@ fn main() {
                 ("sig".to_string(), Value::Str(to_hex(&tok.signature))),
                 ("tool".to_string(), Value::Str(tok.tool_name)),
                 ("version".to_string(), Value::Int(2)),
-            ]);
+            ];
+            if tok.target_cid[0..2] == TAINT_SET_CID_PREFIX {
+                fields.push(("session_taint_root".to_string(), Value::Str(to_hex(&tok.target_cid[2..34]))));
+            }
+            let obj = Value::Map(fields);
             println!("{}", value_to_plain_json(&obj));
         }
 
@@ -2362,7 +2553,7 @@ fn main() {
             );
         }
 
-        #[cfg(unix)]
+        #[cfg(all(unix, feature = "bench"))]
         "bench-live-ivf" => {
             if args.len() < 3 {
                 process::exit(2);

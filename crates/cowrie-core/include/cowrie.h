@@ -174,6 +174,18 @@ int cowrie_statepage_open_strict(
     CowrieStatePageHandle** out_handle
 );
 
+/* Read-only O(1) StatePage header + HMAC + pin probe (reads only Page 0 + 94B footer; never exposes data). */
+int cowrie_statepage_probe_header(
+    const char* path_cstr,
+    const char* expected_model_sha_cstr,
+    const char* expected_doc_cid_cstr,
+    const char* expected_runtime_id_cstr,
+    int         expected_kv_quant,
+    int         expected_ssm_dtype,
+    uint32_t*   out_ctx_tokens,
+    uint64_t*   out_state_len
+);
+
 const uint8_t* cowrie_statepage_data(const CowrieStatePageHandle* handle);
 size_t         cowrie_statepage_len(const CowrieStatePageHandle* handle);
 uint32_t       cowrie_statepage_ctx_tokens(const CowrieStatePageHandle* handle);
@@ -213,6 +225,12 @@ int cowrie_evidence_verify_bundle(
     const uint8_t* root_pubkey_32,
     const uint8_t* expected_merkle_34_or_null,
     CowrieBuf*     out_json
+);
+int cowrie_session_taint_root(
+    const uint8_t* cids_34_flat,
+    size_t         cid_count,
+    uint8_t*       out_root_32,
+    uint8_t*       out_root_cid_34
 );
 int cowrie_canonical_args_hash(const uint8_t* args_json_utf8, size_t args_json_len, uint8_t* out_hash_32);
 int cowrie_cap_v2_sign(

@@ -68,6 +68,7 @@ class TaintBlockContext:
     args_hash_hex: str = ""
     destination: str = "local-tools"
     session_id: str = "default"
+    session_taint_root_hex: str = ""
 
 
 def make_ed25519_hitl_callback(
@@ -79,6 +80,7 @@ def make_ed25519_hitl_callback(
     """Build an `on_taint_block` callback that asks `approver_fn(ctx)` and signs Capability V2 tokens.
 
     Supports both sync and `async def` `approver_fn` returning bool (or `{"approved": True}`).
+    For multi-CID tainted sessions, mints ONE V2 token bound to the exact `session_taint_root_cid`.
     Every returned V2 token is strictly verified by `CowrieToolGuard` against `owner_pubkey` and consumed once.
     """
     if not isinstance(seed_32, (bytes, bytearray)) or len(seed_32) != 32:
@@ -92,6 +94,21 @@ def make_ed25519_hitl_callback(
         ttl = max(1, min(int(ttl_secs), cowrie.DEFAULT_MAX_CAP_TTL_SECS))
         expiry = ctx.now_unix + ttl
         args_h = bytes.fromhex(ctx.args_hash_hex) if len(ctx.args_hash_hex) == 64 else cowrie.canonical_args_hash({})
+        if len(ctx.tainted_cids) > 1:
+            target_cid = cowrie.session_taint_root_cid(ctx.tainted_cids)
+            return [
+                cowrie.sign_capability_v2(
+                    seed_bytes,
+                    target_cid,
+                    ctx.action,
+                    ctx.tool_name,
+                    args_h,
+                    ctx.destination,
+                    ctx.session_id,
+                    ctx.now_unix,
+                    expiry,
+                )
+            ]
         tokens: list[dict[str, Any]] = []
         for cid_hex in ctx.tainted_cids:
             tok = cowrie.sign_capability_v2(
@@ -320,6 +337,61 @@ class CowrieToolGuard:
         to_consume: list[tuple[bytes, int]] = []
         batch_nonces: set[bytes] = set()
         with self._lock:
+            # Fast-path O(1): single V2 capability token bound to exact session taint root snapshot
+            # (also makes StatelessChallengeVerifier work cleanly on multi-CID tainted sessions!).
+            if tainted_items:
+                root_cid_bytes = cowrie.session_taint_root_cid([b for _, b in tainted_items])
+                root_cid_hex = root_cid_bytes.hex()
+                root_hex_32 = root_cid_bytes[2:].hex()
+                for tok in tokens:
+                    if not isinstance(tok, dict) or tok.get("version") != 2:
+                        continue
+                    t_cid = str(tok.get("cid", "")).lower()
+                    t_root = str(tok.get("session_taint_root", "")).lower()
+                    if t_root:
+                        if t_root != root_hex_32 or (t_cid and t_cid != root_cid_hex):
+                            continue
+                    elif t_cid != root_cid_hex:
+                        continue
+                    try:
+                        nonce_b = bytes.fromhex(str(tok.get("nonce", "")))
+                        expiry = int(tok.get("expiry", 0))
+                    except (ValueError, TypeError):
+                        continue
+                    if len(nonce_b) != 16:
+                        continue
+                    if self._stateless_verifier is not None:
+                        if self._stateless_verifier.verify_and_consume(
+                            self.owner_pubkey,
+                            tok,
+                            expected_target_cid_34=root_cid_bytes,
+                            expected_action=resolved_action,
+                            expected_tool_name=tool_name,
+                            expected_args=args_hash,
+                            expected_destination=eff_dest,
+                            expected_session_id=eff_sess,
+                            now_unix=now,
+                            max_ttl_secs=self.max_cap_ttl_secs,
+                        ):
+                            return True
+                        continue
+                    if self._nonce_ledger.contains(nonce_b):
+                        continue
+                    if cowrie.verify_capability_v2(
+                        self.owner_pubkey,
+                        tok,
+                        expected_target_cid_34=root_cid_bytes,
+                        expected_action=resolved_action,
+                        expected_tool_name=tool_name,
+                        expected_args=args_hash,
+                        expected_destination=eff_dest,
+                        expected_session_id=eff_sess,
+                        now_unix=now,
+                        max_ttl_secs=self.max_cap_ttl_secs,
+                    ):
+                        self._nonce_ledger.consume(nonce_b, expiry)
+                        return True
+
             for cid_hex, cid_bytes in tainted_items:
                 matched_pair: Optional[tuple[bytes, int]] = None
                 for tok in tokens:
@@ -437,6 +509,7 @@ class CowrieToolGuard:
                 args_hash_hex=args_hash.hex(),
                 destination=destination or self.destination,
                 session_id=session_id or self.session_id,
+                session_taint_root_hex=cowrie.session_taint_root([b for _, b in tainted_items]).hex(),
             )
             cb_res = self.on_taint_block(ctx)
             if inspect.isawaitable(cb_res):
@@ -506,6 +579,7 @@ class CowrieToolGuard:
                 args_hash_hex=args_hash.hex(),
                 destination=destination or self.destination,
                 session_id=session_id or self.session_id,
+                session_taint_root_hex=cowrie.session_taint_root([b for _, b in tainted_items]).hex(),
             )
             cb_res = self.on_taint_block(ctx)
             if inspect.isawaitable(cb_res):

@@ -2,7 +2,10 @@
 //! Zero model inference required: pure functions of canonical Plane A frames.
 
 use std::collections::{BTreeSet, HashMap};
-use crate::canonical::{decode_frame_strict, dtype_to_str, value_to_compact_json, DecodedFrame, Value};
+use crate::canonical::{
+    canonicalize_f64_bits, decode_frame_strict, dtype_to_str, value_to_compact_json,
+    value_to_plain_json, DecodedFrame, Value,
+};
 use crate::sha256::{content_address, to_hex};
 use crate::trust::{authority_label, is_tainted, AUTH_SYS_POLICY, AUTH_VERIFIED_TOOL};
 use crate::CowrieError;
@@ -216,7 +219,7 @@ pub fn project_r1(frame_bytes: &[u8], frame: &DecodedFrame) -> String {
                 Value::Bool(b) => format!("bool({})", b),
                 Value::Int(n) => format!("int({})", n),
                 Value::Uint(u) => format!("uint({})", u),
-                Value::FloatBits(b) => format!("f64({})", f64::from_bits(*b)),
+                Value::FloatBits(b) => format!("f64({})", f64::from_bits(canonicalize_f64_bits(*b))),
                 Value::Str(s) => {
                     let preview: String = s.chars().take(36).collect();
                     let clean = sanitize_r2_fences(&preview.replace(['\n', '\r'], " "));
@@ -292,7 +295,7 @@ fn cell_escape(v: &Value) -> String {
         Value::Int(n) => n.to_string(),
         Value::Uint(u) => u.to_string(),
         Value::FloatBits(b) => {
-            let f = f64::from_bits(*b);
+            let f = f64::from_bits(canonicalize_f64_bits(*b));
             if f.is_nan() {
                 "NaN".to_string()
             } else if f.is_infinite() {
@@ -637,7 +640,15 @@ fn find_pattern_matches(hay: &str, pattern: &str, max_hits: usize) -> Vec<(usize
             while let Some((s0, mut cur_end)) = find_ci_ascii(hay, segs[0], try_from) {
                 let mut matched_all = true;
                 for seg in &segs[1..] {
-                    match find_ci_ascii(hay, seg, cur_end) {
+                    // Bound inner search to the 80-byte wildcard window so worst-case grep is O(N), not O(N^2).
+                    let mut win_end = cur_end
+                        .saturating_add(80)
+                        .saturating_add(seg.len())
+                        .min(hay.len());
+                    while win_end < hay.len() && !hay.is_char_boundary(win_end) {
+                        win_end += 1;
+                    }
+                    match find_ci_ascii(&hay[..win_end], seg, cur_end) {
                         Some((ns, ne)) if ns.saturating_sub(cur_end) <= 80 => {
                             cur_end = ne;
                         }
@@ -695,6 +706,10 @@ fn unescape_grep_literal(q: &str) -> String {
     out
 }
 
+fn rfc6901_escape_token(k: &str) -> String {
+    k.replace('~', "~0").replace('/', "~1")
+}
+
 /// Render a compact `B2-b` pre-append virtualization atlas (`R0` + scalar metadata + head/tail text outline +
 /// array previews + concrete `cowrie_get` fetch recipes), hard-capped to `max_chars` (default `1800`) and
 /// wrapped in the formally verified Mealy fence whenever the frame is untrusted or tainted.
@@ -748,13 +763,17 @@ pub fn project_virtual_atlas(frame_bytes: &[u8], frame: &DecodedFrame, max_chars
                         let tail = sanitize_r2_fences(truncate_utf8_chars(&tail_joined, 180));
                         lines.push(format!("    tail: {}", tail));
                     }
+                    let ptr_json = value_to_plain_json(&Value::Str(sanitize_r2_fences(&format!(
+                        "/{}",
+                        rfc6901_escape_token(k)
+                    ))));
                     recipes.push(format!(
-                        "grep: {{\"tool\":\"cowrie_get\",\"args\":{{\"handle\":\"{}\",\"pointer\":\"/{}\",\"grep\":\"<keyword>\"}}}}",
-                        handle, safe_k
+                        "grep: {{\"tool\":\"cowrie_get\",\"args\":{{\"handle\":\"{}\",\"pointer\":{},\"grep\":\"<keyword>\"}}}}",
+                        handle, ptr_json
                     ));
                     recipes.push(format!(
-                        "lines: {{\"tool\":\"cowrie_get\",\"args\":{{\"handle\":\"{}\",\"pointer\":\"/{}\",\"lines\":[1,40]}}}}",
-                        handle, safe_k
+                        "lines: {{\"tool\":\"cowrie_get\",\"args\":{{\"handle\":\"{}\",\"pointer\":{},\"lines\":[1,40]}}}}",
+                        handle, ptr_json
                     ));
                 }
                 Value::Array(items) => {
@@ -784,13 +803,20 @@ pub fn project_virtual_atlas(frame_bytes: &[u8], frame: &DecodedFrame, max_chars
                     } else {
                         lines.push(format!("  /{}: Array[{}]", safe_k, items.len()));
                     }
+                    let ptr_json = value_to_plain_json(&Value::Str(sanitize_r2_fences(&format!(
+                        "/{}",
+                        rfc6901_escape_token(k)
+                    ))));
+                    let item_ptr_json = value_to_plain_json(&Value::Str(sanitize_r2_fences(
+                        &format!("/{}/<idx>", rfc6901_escape_token(k)),
+                    )));
                     recipes.push(format!(
-                        "grep: {{\"tool\":\"cowrie_get\",\"args\":{{\"handle\":\"{}\",\"pointer\":\"/{}\",\"grep\":\"<keyword>\"}}}}",
-                        handle, safe_k
+                        "grep: {{\"tool\":\"cowrie_get\",\"args\":{{\"handle\":\"{}\",\"pointer\":{},\"grep\":\"<keyword>\"}}}}",
+                        handle, ptr_json
                     ));
                     recipes.push(format!(
-                        "item: {{\"tool\":\"cowrie_get\",\"args\":{{\"handle\":\"{}\",\"pointer\":\"/{}/<idx>\"}}}}",
-                        handle, safe_k
+                        "item: {{\"tool\":\"cowrie_get\",\"args\":{{\"handle\":\"{}\",\"pointer\":{}}}}}",
+                        handle, item_ptr_json
                     ));
                 }
                 Value::Map(m) => {
@@ -988,19 +1014,19 @@ pub fn query_frame_slice(
                             continue;
                         }
                         let mut s0 = ms.saturating_sub(360);
+                        while s0 > 0 && !hay.is_char_boundary(s0) {
+                            s0 -= 1;
+                        }
                         // Snap to enclosing JSON object boundary '{' when nearby so canonical sorted keys are never chopped off.
                         if let Some(rel) = hay[s0..ms].rfind('{') {
                             s0 += rel;
                         }
-                        while s0 > 0 && !hay.is_char_boundary(s0) {
-                            s0 -= 1;
-                        }
-                        let mut e0 = (me + 360).min(hay.len());
-                        if let Some(rel) = hay[me..e0].find('}') {
-                            e0 = (me + rel + 1).min(hay.len());
-                        }
+                        let mut e0 = me.saturating_add(360).min(hay.len());
                         while e0 < hay.len() && !hay.is_char_boundary(e0) {
                             e0 += 1;
+                        }
+                        if let Some(rel) = hay[me..e0].find('}') {
+                            e0 = (me + rel + 1).min(hay.len());
                         }
                         let raw_chunk = format!("L{}@{}..{}: {}", idx + 1, s0, e0, &hay[s0..e0]);
                         let chunk = truncate_utf8_chars(&raw_chunk, budget).to_string();

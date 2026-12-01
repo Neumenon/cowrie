@@ -49,6 +49,14 @@ def _lib_filename() -> str:
     return "libcowrie_core.so"
 
 
+_REQUIRED_ABI_SYMBOLS = (
+    "cowrie_cap_v2_verify",
+    "cowrie_evidence_verify_bundle",
+    "cowrie_session_taint_root",
+    "cowrie_statepage_probe_header",
+)
+
+
 def _is_safe_shared_lib(path: Path, require_owner_check: bool = False) -> bool:
     try:
         st = os.lstat(path)
@@ -56,15 +64,17 @@ def _is_safe_shared_lib(path: Path, require_owner_check: bool = False) -> bool:
         return False
     if not stat.S_ISREG(st.st_mode):
         return False
-    if require_owner_check and hasattr(os, "geteuid"):
-        euid = os.geteuid()
-        egid = os.getegid()
-        if st.st_uid not in (euid, 0):
-            return False
+    if hasattr(os, "geteuid"):
+        # Always refuse world-writable shared libraries, even outside tmp dirs.
         if (st.st_mode & 0o002) != 0:
             return False
-        if (st.st_mode & 0o020) != 0 and st.st_gid != egid:
-            return False
+        if require_owner_check:
+            euid = os.geteuid()
+            egid = os.getegid()
+            if st.st_uid not in (euid, 0):
+                return False
+            if (st.st_mode & 0o020) != 0 and st.st_gid != egid:
+                return False
     return True
 
 
@@ -92,19 +102,41 @@ class CowrieError(Exception):
         self.rc = rc
 
 
+def _missing_abi_symbols(lib: Any) -> List[str]:
+    return [sym for sym in _REQUIRED_ABI_SYMBOLS if not hasattr(lib, sym)]
+
+
 def _load_compatible_lib(path: Path):
     """Load a candidate `libcowrie_core` and verify it exports the required v1.3 ABI symbols."""
     lib = ctypes.CDLL(str(path))
-    if not hasattr(lib, "cowrie_cap_v2_verify") or not hasattr(lib, "cowrie_evidence_verify_bundle"):
+    if _missing_abi_symbols(lib):
         return None
     return lib
 
 
-def _find_lib() -> str:
+def _resolve_and_load_lib():
     for var in ("COWRIE_LIB", "COWRIE_LIB_PATH"):
         env = os.environ.get(var)
-        if env and os.path.exists(env):
-            return env
+        if env:
+            p = Path(env)
+            if not p.exists() and not p.is_symlink():
+                raise FileNotFoundError(
+                    f"{var}={env!r} does not exist; unset {var} or point it to a valid v{__version__} {_lib_filename()}"
+                )
+            if not _is_safe_shared_lib(p, require_owner_check=True):
+                raise PermissionError(
+                    f"{var}={env!r} rejected by safe shared-library check "
+                    f"(must be a regular non-symlink file owned by current user or root, not world/foreign-group writable)"
+                )
+            lib = ctypes.CDLL(str(p))
+            missing = _missing_abi_symbols(lib)
+            if missing:
+                raise RuntimeError(
+                    f"{var}={env!r} has an incompatible Cowrie ABI for v{__version__} "
+                    f"(missing symbols: {', '.join(missing)}); rebuild libcowrie_core"
+                )
+            return str(p), lib
+
     lib_name = _lib_filename()
     pkg_dir = Path(__file__).resolve().parent
     cargo_target = Path(os.environ.get("CARGO_TARGET_DIR", "/tmp/cowrie-cargo-target"))
@@ -116,25 +148,35 @@ def _find_lib() -> str:
         (Path.home() / ".local" / "lib" / lib_name, False),
         (Path("/usr/local/lib") / lib_name, False),
     ]
-    fallback_path = None
+    incompatible: List[tuple[str, List[str]]] = []
     for cand, req_owner in ordered_candidates:
         if not _is_safe_shared_lib(cand, require_owner_check=req_owner):
             continue
         try:
-            if _load_compatible_lib(cand) is not None:
-                return str(cand)
-            if fallback_path is None:
-                fallback_path = str(cand)
+            lib = ctypes.CDLL(str(cand))
         except OSError:
             continue
-    if fallback_path is not None:
-        return fallback_path
+        missing = _missing_abi_symbols(lib)
+        if not missing:
+            return str(cand), lib
+        incompatible.append((str(cand), missing))
+    if incompatible:
+        details = "; ".join(f"{p} (missing {', '.join(m)})" for p, m in incompatible)
+        raise RuntimeError(
+            f"Version mismatch: found {lib_name} with incompatible ABI for Cowrie v{__version__}: "
+            f"{details}. Rebuild with `make build` or set COWRIE_LIB."
+        )
     raise FileNotFoundError(
         f"{lib_name} not found; set COWRIE_LIB (or COWRIE_LIB_PATH) or build with `make build`"
     )
 
 
-_LIB = ctypes.CDLL(_find_lib())
+def _find_lib() -> str:
+    path, _ = _resolve_and_load_lib()
+    return path
+
+
+_LIB_PATH, _LIB = _resolve_and_load_lib()
 
 _LIB.cowrie_buf_free.argtypes = [CowrieBuf]
 _LIB.cowrie_err_name.argtypes = [ctypes.c_int]
@@ -251,6 +293,14 @@ _LIB.cowrie_statepage_open_strict.argtypes = [
     ctypes.POINTER(ctypes.c_void_p),
 ]
 _LIB.cowrie_statepage_open_strict.restype = ctypes.c_int
+_HAS_STATEPAGE_PROBE_HEADER = hasattr(_LIB, "cowrie_statepage_probe_header")
+if _HAS_STATEPAGE_PROBE_HEADER:
+    _LIB.cowrie_statepage_probe_header.argtypes = [
+        ctypes.c_char_p, ctypes.c_char_p, ctypes.c_char_p, ctypes.c_char_p,
+        ctypes.c_int, ctypes.c_int,
+        ctypes.POINTER(ctypes.c_uint32), ctypes.POINTER(ctypes.c_uint64),
+    ]
+    _LIB.cowrie_statepage_probe_header.restype = ctypes.c_int
 _LIB.cowrie_statepage_data.argtypes = [ctypes.c_void_p]
 _LIB.cowrie_statepage_data.restype = ctypes.c_void_p
 _LIB.cowrie_statepage_len.argtypes = [ctypes.c_void_p]
@@ -273,22 +323,24 @@ _LIB.cowrie_statepage_state_sha.argtypes = [ctypes.c_void_p]
 _LIB.cowrie_statepage_state_sha.restype = ctypes.c_char_p
 _LIB.cowrie_statepage_close.argtypes = [ctypes.c_void_p]
 
-_LIB.cowrie_ivf_open.argtypes = [ctypes.c_char_p, ctypes.POINTER(ctypes.c_void_p)]
-_LIB.cowrie_ivf_open.restype = ctypes.c_int
-_LIB.cowrie_ivf_search_trusted.argtypes = [
-    ctypes.c_void_p,
-    ctypes.POINTER(ctypes.c_int8),
-    ctypes.c_size_t,
-    ctypes.c_size_t,
-    ctypes.c_size_t,
-    ctypes.c_float,
-    ctypes.POINTER(CowrieIvfHit),
-    ctypes.c_size_t,
-    ctypes.POINTER(ctypes.c_size_t),
-    ctypes.POINTER(ctypes.c_size_t),
-]
-_LIB.cowrie_ivf_search_trusted.restype = ctypes.c_int
-_LIB.cowrie_ivf_close.argtypes = [ctypes.c_void_p]
+_HAS_IVF = hasattr(_LIB, "cowrie_ivf_open")
+if _HAS_IVF:
+    _LIB.cowrie_ivf_open.argtypes = [ctypes.c_char_p, ctypes.POINTER(ctypes.c_void_p)]
+    _LIB.cowrie_ivf_open.restype = ctypes.c_int
+    _LIB.cowrie_ivf_search_trusted.argtypes = [
+        ctypes.c_void_p,
+        ctypes.POINTER(ctypes.c_int8),
+        ctypes.c_size_t,
+        ctypes.c_size_t,
+        ctypes.c_size_t,
+        ctypes.c_float,
+        ctypes.POINTER(CowrieIvfHit),
+        ctypes.c_size_t,
+        ctypes.POINTER(ctypes.c_size_t),
+        ctypes.POINTER(ctypes.c_size_t),
+    ]
+    _LIB.cowrie_ivf_search_trusted.restype = ctypes.c_int
+    _LIB.cowrie_ivf_close.argtypes = [ctypes.c_void_p]
 
 _LIB.cowrie_ed25519_pubkey.argtypes = [ctypes.c_char_p, ctypes.c_char_p]
 _LIB.cowrie_ed25519_pubkey.restype = ctypes.c_int
@@ -301,6 +353,10 @@ _LIB.cowrie_evidence_verify_bundle.argtypes = [
     ctypes.POINTER(CowrieBuf),
 ]
 _LIB.cowrie_evidence_verify_bundle.restype = ctypes.c_int
+_LIB.cowrie_session_taint_root.argtypes = [
+    ctypes.c_char_p, ctypes.c_size_t, ctypes.c_char_p, ctypes.c_char_p,
+]
+_LIB.cowrie_session_taint_root.restype = ctypes.c_int
 _LIB.cowrie_canonical_args_hash.argtypes = [ctypes.c_char_p, ctypes.c_size_t, ctypes.c_char_p]
 _LIB.cowrie_canonical_args_hash.restype = ctypes.c_int
 _LIB.cowrie_cap_v2_sign.argtypes = [
@@ -357,24 +413,26 @@ class CowrieZonedInput(ctypes.Structure):
     ]
 
 
-_LIB.cowrie_zoned_write.argtypes = [
-    ctypes.c_char_p, ctypes.POINTER(CowrieZonedInput), ctypes.c_size_t,
-    ctypes.POINTER(ctypes.c_uint64), ctypes.POINTER(ctypes.c_uint32), ctypes.c_char_p
-]
-_LIB.cowrie_zoned_write.restype = ctypes.c_int
-_LIB.cowrie_zoned_open.argtypes = [ctypes.c_char_p, ctypes.POINTER(ctypes.c_void_p)]
-_LIB.cowrie_zoned_open.restype = ctypes.c_int
-_LIB.cowrie_zoned_query_keys.argtypes = [
-    ctypes.c_void_p, ctypes.c_int64, ctypes.c_int64, ctypes.c_uint8, ctypes.c_uint8,
-    ctypes.POINTER(ctypes.c_size_t), ctypes.POINTER(ctypes.c_size_t)
-]
-_LIB.cowrie_zoned_query_keys.restype = ctypes.c_int
-_LIB.cowrie_zoned_query_secondary.argtypes = [
-    ctypes.c_void_p, ctypes.c_int64, ctypes.c_int64, ctypes.c_uint8, ctypes.c_uint8,
-    ctypes.POINTER(ctypes.c_size_t), ctypes.POINTER(ctypes.c_size_t)
-]
-_LIB.cowrie_zoned_query_secondary.restype = ctypes.c_int
-_LIB.cowrie_zoned_close.argtypes = [ctypes.c_void_p]
+_HAS_ZONEMAP = hasattr(_LIB, "cowrie_zoned_open")
+if _HAS_ZONEMAP:
+    _LIB.cowrie_zoned_write.argtypes = [
+        ctypes.c_char_p, ctypes.POINTER(CowrieZonedInput), ctypes.c_size_t,
+        ctypes.POINTER(ctypes.c_uint64), ctypes.POINTER(ctypes.c_uint32), ctypes.c_char_p
+    ]
+    _LIB.cowrie_zoned_write.restype = ctypes.c_int
+    _LIB.cowrie_zoned_open.argtypes = [ctypes.c_char_p, ctypes.POINTER(ctypes.c_void_p)]
+    _LIB.cowrie_zoned_open.restype = ctypes.c_int
+    _LIB.cowrie_zoned_query_keys.argtypes = [
+        ctypes.c_void_p, ctypes.c_int64, ctypes.c_int64, ctypes.c_uint8, ctypes.c_uint8,
+        ctypes.POINTER(ctypes.c_size_t), ctypes.POINTER(ctypes.c_size_t)
+    ]
+    _LIB.cowrie_zoned_query_keys.restype = ctypes.c_int
+    _LIB.cowrie_zoned_query_secondary.argtypes = [
+        ctypes.c_void_p, ctypes.c_int64, ctypes.c_int64, ctypes.c_uint8, ctypes.c_uint8,
+        ctypes.POINTER(ctypes.c_size_t), ctypes.POINTER(ctypes.c_size_t)
+    ]
+    _LIB.cowrie_zoned_query_secondary.restype = ctypes.c_int
+    _LIB.cowrie_zoned_close.argtypes = [ctypes.c_void_p]
 
 
 def _check(rc: int):
@@ -530,6 +588,43 @@ class MappedStatePageView:
 
     def __del__(self):
         self.close()
+
+
+def probe_statepage_header(
+    path: str,
+    *,
+    expected_model_sha: str,
+    expected_doc_cid: str,
+    expected_runtime_id: str,
+    expected_kv_quant: int = -1,
+    expected_ssm_dtype: int = -1,
+) -> Dict[str, Any]:
+    """O(1) read-only StatePage header + HMAC + pin probe (reads only Page 0 + 94B EOF footer).
+    Never exposes payload bytes; worker load MUST still open `MappedStatePageView(..., verify_hash=True)`."""
+    if not _HAS_STATEPAGE_PROBE_HEADER:
+        return verify_statepage_file(
+            path,
+            expected_model_sha=expected_model_sha,
+            expected_kv_quant=expected_kv_quant,
+            verify_hash=True,
+            expected_runtime_id=expected_runtime_id,
+            expected_ssm_dtype=expected_ssm_dtype,
+            expected_doc_cid=expected_doc_cid,
+        )
+    ctx_toks = ctypes.c_uint32(0)
+    st_len = ctypes.c_uint64(0)
+    rc = _LIB.cowrie_statepage_probe_header(
+        path.encode("utf-8"),
+        expected_model_sha.encode("ascii") if expected_model_sha else None,
+        expected_doc_cid.encode("ascii") if expected_doc_cid else None,
+        expected_runtime_id.encode("ascii") if expected_runtime_id else None,
+        int(expected_kv_quant),
+        int(expected_ssm_dtype),
+        ctypes.byref(ctx_toks),
+        ctypes.byref(st_len),
+    )
+    _check(rc)
+    return {"ctx_tokens": int(ctx_toks.value), "state_len": int(st_len.value)}
 
 
 def verify_statepage_file(
@@ -710,6 +805,8 @@ class Wal:
 
 def write_zoned_shard(path: str, records):
     """Write `(primary_key, secondary_val, frame_bytes)` records into a 16 KB `CWZM` shard."""
+    if not _HAS_ZONEMAP:
+        raise NotImplementedError("libcowrie_core was built without the `zonemap` feature")
     n = len(records)
     arr = (CowrieZonedInput * n)()
     keepalive = []
@@ -731,6 +828,8 @@ class ZonedShard:
     """16 KB page-targeted Zone-Map shard reader (`CWZM`) over C-ABI."""
 
     def __init__(self, path: str):
+        if not _HAS_ZONEMAP:
+            raise NotImplementedError("libcowrie_core was built without the `zonemap` feature")
         self._h = ctypes.c_void_p()
         _check(_LIB.cowrie_zoned_open(path.encode("utf-8"), ctypes.byref(self._h)))
 
@@ -771,6 +870,8 @@ class IvfIndex:
     """Zero-copy out-of-core co-located 16 KB IVF-INT8 (`CWIV`) reader via C-ABI."""
 
     def __init__(self, path: str):
+        if not _HAS_IVF:
+            raise NotImplementedError("libcowrie_core was built without the `ivf` feature")
         self._h = ctypes.c_void_p()
         rc = _LIB.cowrie_ivf_open(path.encode("utf-8"), ctypes.byref(self._h))
         _check(rc)
@@ -967,6 +1068,37 @@ def _serialize_args_for_hash(args: Any) -> bytes:
     return json.dumps(args, separators=(",", ":"), allow_nan=False).encode("utf-8")
 
 
+_TAINT_SET_CID_PREFIX = b"\x53\x20"
+
+
+def _normalize_cids_34(cids: Sequence[Any]) -> bytes:
+    if not cids:
+        raise ValueError("cids must be non-empty")
+    parts: list[bytes] = []
+    for c in cids:
+        cb = bytes.fromhex(c) if isinstance(c, str) else bytes(c)
+        if len(cb) != 34:
+            raise ValueError(f"Each CID must be exactly 34 bytes, got {len(cb)}")
+        parts.append(cb)
+    return b"".join(parts)
+
+
+def session_taint_root(cids: Sequence[Any]) -> bytes:
+    """Compute the deterministic 32-byte session taint root: SHA-256('COWRIE_TAINT_SET_V1\\0' || sorted_unique_cids)."""
+    flat = _normalize_cids_34(cids)
+    out_32 = ctypes.create_string_buffer(32)
+    _check(_LIB.cowrie_session_taint_root(flat, len(flat) // 34, out_32, None))
+    return out_32.raw
+
+
+def session_taint_root_cid(cids: Sequence[Any]) -> bytes:
+    """Compute the 34-byte domain-separated session taint root CID (0x53 0x20 || session_taint_root)."""
+    flat = _normalize_cids_34(cids)
+    out_34 = ctypes.create_string_buffer(34)
+    _check(_LIB.cowrie_session_taint_root(flat, len(flat) // 34, None, out_34))
+    return out_34.raw
+
+
 def canonical_args_hash(args: Any) -> bytes:
     """Compute the deterministic 32-byte SHA-256 hash of canonically COWR-encoded tool arguments."""
     raw = _serialize_args_for_hash(args)
@@ -1018,7 +1150,7 @@ def sign_capability_v2(
             int(issued_at_unix), int(expiry_unix), nonce, out_sig,
         )
     )
-    return {
+    tok_dict: Dict[str, Any] = {
         "version": 2,
         "cid": bytes(target_cid_34).hex(),
         "action": action,
@@ -1031,6 +1163,9 @@ def sign_capability_v2(
         "nonce": nonce.hex(),
         "sig": out_sig.raw.hex(),
     }
+    if bytes(target_cid_34)[:2] == _TAINT_SET_CID_PREFIX:
+        tok_dict["session_taint_root"] = bytes(target_cid_34)[2:].hex()
+    return tok_dict
 
 
 def verify_capability_v2(
@@ -1059,7 +1194,16 @@ def verify_capability_v2(
             return False
         if token.get("action") is not None and token.get("action") != expected_action:
             return False
-        if str(token.get("cid", "")).lower() != bytes(expected_target_cid_34).hex():
+        tok_cid_str = str(token.get("cid", "")).lower()
+        tok_root_str = str(token.get("session_taint_root", "")).lower()
+        if tok_root_str:
+            if len(tok_root_str) != 64:
+                return False
+            derived_cid = _TAINT_SET_CID_PREFIX.hex() + tok_root_str
+            if tok_cid_str and tok_cid_str != derived_cid:
+                return False
+            tok_cid_str = derived_cid
+        if tok_cid_str != bytes(expected_target_cid_34).hex():
             return False
         if token.get("tool") != expected_tool_name:
             return False
@@ -1102,16 +1246,24 @@ def verify_capability_v2(
 
 
 class DurableNonceLedger:
-    """Single-use nonce ledger wire-compatible with Rust `NonceLedger` (`CWNL0002`, `0600`, `O_NOFOLLOW`, `fsync`)."""
+    """Single-use nonce ledger wire-compatible with Rust `NonceLedger` (`CWNL0002`, `0600`, `O_NOFOLLOW`, `fsync`),
+    with skew-guarded expiry pruning (`expiry + MAX_CLOCK_SKEW_SECS < now`) and crash-safe atomic compaction."""
 
-    def __init__(self, path: Optional[str] = None):
+    _PRUNE_INTERVAL = 256
+    _COMPACT_MIN_DEAD = 256
+
+    def __init__(self, path: Optional[str] = None, *, now_unix: Optional[int] = None):
         self.path = Path(path) if path else None
-        self._seen: set[bytes] = set()
+        self._seen: dict[bytes, int] = {}
         self._fd: Optional[int] = None
+        self._disk_records: int = 0
+        self._consume_ops: int = 0
         if self.path is not None:
+            now = int(time.time()) if now_unix is None else int(now_unix)
             self.path.parent.mkdir(parents=True, exist_ok=True)
             flags = os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0)
             fd = os.open(str(self.path), flags, 0o600)
+            pruned_on_load = 0
             try:
                 st = os.fstat(fd)
                 if not stat.S_ISREG(st.st_mode) or (st.st_mode & 0o077) != 0:
@@ -1132,11 +1284,73 @@ class DurableNonceLedger:
                     if len(body) % _NONCE_RECORD_BYTES != 0:
                         raise CowrieError("ERR_TRUNCATED", 1)
                     for off in range(0, len(body), _NONCE_RECORD_BYTES):
-                        self._seen.add(body[off : off + 16])
+                        self._disk_records += 1
+                        nonce_b = body[off : off + 16]
+                        (exp,) = struct.unpack("<Q", body[off + 16 : off + 24])
+                        if now > 0 and exp + MAX_CLOCK_SKEW_SECS < now:
+                            pruned_on_load += 1
+                            continue
+                        prev_exp = self._seen.get(nonce_b, 0)
+                        if exp >= prev_exp:
+                            self._seen[nonce_b] = exp
                 self._fd = fd
             except Exception:
                 os.close(fd)
                 raise
+            if pruned_on_load > 0:
+                self._rewrite_atomic()
+
+    def _rewrite_atomic(self) -> None:
+        if self.path is None:
+            return
+        tmp_path = self.path.parent / f".{self.path.name}.{os.getpid()}.{time.time_ns()}.tmp"
+        tflags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+        tfd = os.open(str(tmp_path), tflags, 0o600)
+        try:
+            os.write(tfd, _NONCE_LEDGER_MAGIC)
+            for nb, exp in self._seen.items():
+                os.write(tfd, nb + struct.pack("<Q", int(exp)))
+            os.fsync(tfd)
+        except Exception:
+            os.close(tfd)
+            try:
+                tmp_path.unlink(missing_ok=True)
+            except OSError:
+                pass
+            raise
+        os.close(tfd)
+        os.replace(str(tmp_path), str(self.path))
+        if self._fd is not None:
+            os.close(self._fd)
+        rflags = os.O_RDWR | getattr(os, "O_NOFOLLOW", 0)
+        self._fd = os.open(str(self.path), rflags, 0o600)
+        os.lseek(self._fd, 0, os.SEEK_END)
+        self._disk_records = len(self._seen)
+
+    def prune_expired(self, now_unix: Optional[int] = None) -> int:
+        now = int(time.time()) if now_unix is None else int(now_unix)
+        if now <= 0:
+            return 0
+        before = len(self._seen)
+        self._seen = {
+            nb: exp for nb, exp in self._seen.items()
+            if exp + MAX_CLOCK_SKEW_SECS >= now
+        }
+        removed = before - len(self._seen)
+        if self._fd is not None:
+            dead = max(0, self._disk_records - len(self._seen))
+            if dead >= self._COMPACT_MIN_DEAD and dead * 2 >= self._disk_records:
+                self._rewrite_atomic()
+        return removed
+
+    def compact(self, now_unix: Optional[int] = None) -> int:
+        removed = self.prune_expired(now_unix)
+        if self._fd is not None and self._disk_records != len(self._seen):
+            self._rewrite_atomic()
+        return removed
+
+    def __len__(self) -> int:
+        return len(self._seen)
 
     def contains(self, nonce_16: bytes) -> bool:
         return bytes(nonce_16) in self._seen
@@ -1145,11 +1359,17 @@ class DurableNonceLedger:
         nb = bytes(nonce_16)
         if len(nb) != 16 or nb == bytes(16) or nb in self._seen:
             raise CowrieError("ERR_AUTH_MAC_MISMATCH", 32)
+        self._consume_ops += 1
+        if self._consume_ops % self._PRUNE_INTERVAL == 0:
+            now_wall = int(time.time())
+            if now_wall > 0 and int(expiry_unix) + DEFAULT_MAX_CAP_TTL_SECS >= now_wall:
+                self.prune_expired(now_wall)
         if self._fd is not None:
             rec = nb + struct.pack("<Q", int(expiry_unix))
             os.write(self._fd, rec)
             os.fsync(self._fd)
-        self._seen.add(nb)
+            self._disk_records += 1
+        self._seen[nb] = int(expiry_unix)
 
     def close(self) -> None:
         if self._fd is not None:
@@ -1291,13 +1511,66 @@ class StatelessChallengeVerifier:
 
 _SECRET_PATH_SEGMENTS = frozenset({
     ".ssh", ".aws", ".kube", ".gnupg", ".config-secrets", ".secrets", ".docker",
-    "shadow", "gshadow", "sudoers", "sudoers.d", ".netrc", ".npmrc", ".pypirc",
+    "shadow", "gshadow", "master.passwd", "sudoers", "sudoers.d", ".netrc", ".npmrc", ".pypirc",
     ".git-credentials", ".pgpass", ".my.cnf", "credentials", "credentials.json",
     "application_default_credentials.json", "id_rsa", "id_rsa.pub", "id_ed25519",
     "id_ecdsa", "id_dsa", "authorized_keys", "known_hosts", "master.key",
     "secrets.yaml", "secrets.yml", "secrets.json", "token.json",
 })
 _SECRET_EXTS = (".pem", ".key", ".p12", ".pfx", ".kdbx")
+_COWRIE_CONTROL_KEYS = frozenset({"_cowrie_cap_v2", "_cowrie_declassify", "_cowrie_parents"})
+
+
+def _percent_decode_uri(s: str) -> str:
+    from urllib.parse import unquote
+    return unquote(s)
+
+
+def _strip_file_uri(s: str) -> tuple[str, bool]:
+    if len(s) >= 7 and s[:7].lower() == "file://":
+        rest = s[7:]
+        for sep in ("?", "#"):
+            idx = rest.find(sep)
+            if idx != -1:
+                rest = rest[:idx]
+        if len(rest) >= 10 and rest[:10].lower() == "localhost/":
+            rest = rest[9:]  # keep leading '/'
+        elif rest.startswith("127.0.0.1/"):
+            rest = "/" + rest[len("127.0.0.1/"):]
+        return _percent_decode_uri(rest), True
+    return s, False
+
+
+def _strip_shell_quotes(s: str) -> str:
+    return s.replace('"', "").replace("'", "").replace("`", "")
+
+
+def _unescape_posix_backslashes(s: str) -> str:
+    out: list[str] = []
+    i = 0
+    n = len(s)
+    while i < n:
+        if s[i] == "\\" and i + 1 < n:
+            out.append(s[i + 1])
+            i += 2
+        else:
+            out.append(s[i])
+            i += 1
+    return "".join(out)
+
+
+def _expand_home_prefix(s: str) -> str:
+    home = os.environ.get("HOME", "").rstrip("/")
+    if home:
+        if s.startswith("$HOME/"):
+            return home + s[5:]
+        if s == "$HOME":
+            return home
+        if s.startswith("${HOME}/"):
+            return home + s[7:]
+        if s == "${HOME}":
+            return home
+    return os.path.expanduser(s)
 
 
 def _path_looks_secret(p: str) -> bool:
@@ -1308,38 +1581,56 @@ def _path_looks_secret(p: str) -> bool:
     for seg in segs:
         if seg in _SECRET_PATH_SEGMENTS or seg == ".env" or seg.startswith(".env.") or seg.endswith(_SECRET_EXTS):
             return True
-    if "/proc/" in norm and (norm.endswith("/environ") or norm.endswith("/maps") or norm.endswith("/mem")):
-        return True
-    return norm in ("/etc/shadow", "/etc/gshadow", "/etc/master.passwd")
+    if "proc" in segs:
+        p_idx = segs.index("proc")
+        if len(segs) > p_idx + 1 and segs[-1] in ("environ", "maps", "mem"):
+            return True
+    return False
 
 
 def is_secret_path(raw: str, allowlist: Sequence[str] = ()) -> bool:
-    """Return True if `raw` (including resolved symlink target) points to a secret path not in `allowlist`."""
+    """Return True if `raw` (including resolved symlinks, RFC 8089 URIs, and shell quotes/escapes)
+    points to a secret path not explicitly present in `allowlist`."""
     if not isinstance(raw, str):
         return False
-    s = raw.strip().strip("\"'`")
+    trimmed = raw.strip().strip("\"'`")
+    if not trimmed:
+        return False
+    dequoted = _strip_shell_quotes(trimmed)
+    if not dequoted:
+        return False
+    s, was_uri = _strip_file_uri(dequoted)
+    if not was_uri and s.startswith("@"):
+        s = s[1:]
     if not s:
         return False
-    if s.startswith("file://"):
-        s = s[7:]
-    elif s.startswith("@"):
-        s = s[1:]
-    expanded = os.path.expanduser(s)
-    candidates = [s, expanded]
-    try:
-        real = os.path.realpath(expanded)
-        candidates.append(real)
-    except OSError:
-        real = expanded
+    expanded = _expand_home_prefix(s)
+    unescaped = _expand_home_prefix(_unescape_posix_backslashes(s)) if "\\" in expanded else None
+    candidates = [s, expanded, os.path.normpath(expanded)]
+    if unescaped is not None:
+        candidates.append(unescaped)
+        candidates.append(os.path.normpath(unescaped))
+    resolved = os.path.normpath(expanded)
+    for probe in ([expanded, unescaped] if unescaped is not None else [expanded]):
+        try:
+            real = os.path.realpath(probe)
+            candidates.append(real)
+            resolved = real
+        except OSError:
+            pass
     if not any(_path_looks_secret(c) for c in candidates):
         return False
-    resolved = candidates[-1]
+    resolved_norm = os.path.normpath(resolved)
     for a in allowlist:
         a_str = str(a).strip()
         if not a_str:
             continue
-        a_real = os.path.realpath(os.path.expanduser(a_str))
-        if resolved == a_str or resolved == a_real or resolved.startswith(a_real.rstrip("/") + "/"):
+        a_real = os.path.normpath(os.path.realpath(_expand_home_prefix(a_str)))
+        a_trimmed = a_real.rstrip("/")
+        if not a_trimmed:
+            # Refuse "/" root wildcard in allowlist!
+            continue
+        if resolved_norm == a_real or resolved_norm.startswith(a_trimmed + "/"):
             return False
     return True
 
@@ -1350,13 +1641,29 @@ def find_secret_path(args: Any, allowlist: Sequence[str] = ()) -> Optional[str]:
         if is_secret_path(args, allowlist):
             return args
         import re as _re
-        for tok in _re.split(r"[\s;|&<>()]+", args):
+        for delim in ('"', "'"):
+            parts = args.split(delim)
+            for quoted in parts[1::2]:
+                if quoted and is_secret_path(quoted, allowlist):
+                    return quoted
+        for tok in _re.split(r"[\s;|&<>(){},]+", args):
             if not tok:
                 continue
             cleaned = tok[3:] if tok.startswith("-d@") else (tok[1:] if tok.startswith("@") else tok)
-            cand = cleaned.split("=", 1)[1] if "=" in cleaned else cleaned
-            if is_secret_path(cand, allowlist):
-                return cand
+            if is_secret_path(cleaned, allowlist):
+                return cleaned
+            if "@" in cleaned:
+                rhs = cleaned.split("@", 1)[1]
+                if rhs and is_secret_path(rhs, allowlist):
+                    return rhs
+            if "=" in cleaned:
+                for rhs in (cleaned.split("=", 1)[1], cleaned.rsplit("=", 1)[1]):
+                    if is_secret_path(rhs, allowlist):
+                        return rhs
+            if len(cleaned) > 2 and cleaned[0] == "-" and cleaned[1].isalpha():
+                rest = cleaned[2:]
+                if is_secret_path(rest, allowlist):
+                    return rest
         return None
     if isinstance(args, (list, tuple)):
         for item in args:
@@ -1366,7 +1673,7 @@ def find_secret_path(args: Any, allowlist: Sequence[str] = ()) -> Optional[str]:
         return None
     if isinstance(args, dict):
         for k, v in args.items():
-            if str(k).startswith("_cowrie_"):
+            if str(k) in _COWRIE_CONTROL_KEYS:
                 continue
             hit = find_secret_path(v, allowlist)
             if hit is not None:

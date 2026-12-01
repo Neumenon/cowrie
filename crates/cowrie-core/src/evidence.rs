@@ -11,7 +11,9 @@
 
 use std::collections::{HashMap, HashSet};
 
-use crate::canonical::{decode_frame_strict, encode_frame, verify_frame_zero_alloc, Value};
+use crate::canonical::{
+    decode_frame_strict, encode_frame, value_to_plain_json, verify_frame_zero_alloc, Value,
+};
 use crate::ed25519::{
     canonical_args_hash_value, ed25519_sign, ed25519_verify_strict, CapabilityTokenV2,
     DEFAULT_MAX_CAP_TTL_SECS,
@@ -268,17 +270,37 @@ pub fn verify_wal_bytes_strict(raw: &[u8]) -> Result<VerifiedWalSegment, CowrieE
     })
 }
 
+#[inline]
+fn key_valid_at(ke: &TrustKeyEntry, ts: u64) -> bool {
+    if ts < ke.valid_from {
+        return false;
+    }
+    if ke.valid_until != 0 && ts > ke.valid_until {
+        return false;
+    }
+    if ke.revoked_at != 0 && ts >= ke.revoked_at {
+        return false;
+    }
+    // Fail closed when a key is explicitly marked "revoked" without a revocation timestamp (revoked_at == 0).
+    if ke.state == "revoked" && ke.revoked_at == 0 {
+        return false;
+    }
+    true
+}
+
 fn extract_shard_frames(shard: &[u8]) -> Result<Vec<&[u8]>, CowrieError> {
     let hdr = parse_shard_header(shard)?;
-    let n = hdr.frame_count as usize;
-    let mut foff = hdr.footer_off as usize;
+    let n = usize::try_from(hdr.frame_count).map_err(|_| CowrieError::AllocLimit)?;
+    let mut foff = usize::try_from(hdr.footer_off).map_err(|_| CowrieError::AllocLimit)?;
     let mut frames = Vec::with_capacity(n);
     for _ in 0..n {
-        if foff + 44 > shard.len() {
+        if foff.checked_add(44).map_or(true, |end| end > shard.len()) {
             return Err(CowrieError::Truncated);
         }
-        let off = u64::from_le_bytes(shard[foff..foff + 8].try_into().unwrap()) as usize;
-        let len = u32::from_le_bytes(shard[foff + 8..foff + 12].try_into().unwrap()) as usize;
+        let off = usize::try_from(u64::from_le_bytes(shard[foff..foff + 8].try_into().unwrap()))
+            .map_err(|_| CowrieError::AllocLimit)?;
+        let len = usize::try_from(u32::from_le_bytes(shard[foff + 8..foff + 12].try_into().unwrap()))
+            .map_err(|_| CowrieError::AllocLimit)?;
         let end = off.checked_add(len).ok_or(CowrieError::Truncated)?;
         if end > shard.len() {
             return Err(CowrieError::Truncated);
@@ -300,6 +322,9 @@ pub fn verify_evidence_bundle_offline(
     if !shard_report.ok {
         return Err(CowrieError::RootMismatch);
     }
+    if shard_report.header.tensor_count != 0 || shard_report.header.flags != 0 {
+        return Err(CowrieError::InvalidContract);
+    }
     if let Some(exp_root) = expected_merkle_root {
         if &shard_report.computed_root != exp_root {
             return Err(CowrieError::RootMismatch);
@@ -313,7 +338,11 @@ pub fn verify_evidence_bundle_offline(
     let mut decoded = Vec::with_capacity(raw_frames.len());
     let mut cids = Vec::with_capacity(raw_frames.len());
     for rf in &raw_frames {
-        decoded.push(decode_frame_strict(rf)?.value);
+        let df = decode_frame_strict(rf)?;
+        if df.authority != AUTH_SYS_POLICY || df.epistemic != EPI_OBSERVED {
+            return Err(CowrieError::InvalidContract);
+        }
+        decoded.push(df.value);
         cids.push(content_address(rf));
     }
 
@@ -327,8 +356,10 @@ pub fn verify_evidence_bundle_offline(
     if bundle_id.is_empty() || tenant_id.is_empty() {
         return Err(CowrieError::InvalidContract);
     }
-    let seg_count = req_u64(manifest, "cwwal_segment_count")? as usize;
-    let approval_count = req_u64(manifest, "approval_count")? as usize;
+    let seg_count =
+        usize::try_from(req_u64(manifest, "cwwal_segment_count")?).map_err(|_| CowrieError::AllocLimit)?;
+    let approval_count =
+        usize::try_from(req_u64(manifest, "approval_count")?).map_err(|_| CowrieError::AllocLimit)?;
     let anchor_min_next_seq = opt_u64(manifest, "anchor_min_next_seq")?;
     let anchor_head_hash = match map_get(manifest, "anchor_head_hash") {
         None | Some(Value::Null) => None,
@@ -424,10 +455,7 @@ pub fn verify_evidence_bundle_offline(
         *expected_root_pubkey
     } else {
         let ke = keys_by_kid.get(signer_kid).ok_or(CowrieError::AuthMacMismatch)?;
-        if seal_issued_at < ke.valid_from
-            || (ke.valid_until != 0 && seal_issued_at > ke.valid_until)
-            || (ke.revoked_at != 0 && seal_issued_at >= ke.revoked_at)
-        {
+        if !key_valid_at(ke, seal_issued_at) {
             return Err(CowrieError::AuthMacMismatch);
         }
         ke.pubkey
@@ -512,10 +540,7 @@ pub fn verify_evidence_bundle_offline(
         let sig = parse_hex_exact::<64>(req_str(tok_map, "sig")?)?;
 
         // Check historical key lifecycle at token.issued_at
-        if issued_at < ke.valid_from
-            || (ke.valid_until != 0 && issued_at > ke.valid_until)
-            || (ke.revoked_at != 0 && issued_at >= ke.revoked_at)
-        {
+        if !key_valid_at(ke, issued_at) {
             return Err(CowrieError::AuthMacMismatch);
         }
 
@@ -573,9 +598,9 @@ pub fn verify_evidence_bundle_offline(
 impl EvidenceVerificationReport {
     pub fn to_json_string(&self) -> String {
         format!(
-            "{{\"ok\":true,\"bundle_id\":\"{}\",\"tenant_id\":\"{}\",\"cwrf_merkle_root\":\"{}\",\"trust_bundle_epoch\":{},\"wal_segments_verified\":{},\"wal_records_verified\":{},\"approvals_verified\":{},\"cap_v2_signatures_verified\":{}}}",
-            self.bundle_id.replace('\\', "\\\\").replace('"', "\\\""),
-            self.tenant_id.replace('\\', "\\\\").replace('"', "\\\""),
+            "{{\"ok\":true,\"bundle_id\":{},\"tenant_id\":{},\"cwrf_merkle_root\":\"{}\",\"trust_bundle_epoch\":{},\"wal_segments_verified\":{},\"wal_records_verified\":{},\"approvals_verified\":{},\"cap_v2_signatures_verified\":{}}}",
+            value_to_plain_json(&Value::Str(self.bundle_id.clone())),
+            value_to_plain_json(&Value::Str(self.tenant_id.clone())),
             to_hex(&self.cwrf_merkle_root),
             self.trust_bundle_epoch,
             self.wal_segments_verified,

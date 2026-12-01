@@ -342,7 +342,9 @@ export function parseStrictJson(text) {
     } else if (ch === "n" && text.startsWith("null", i)) {
       i += 4;
     } else {
-      const m = /^-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?/.exec(text.slice(i));
+      const numRe = /-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?/y;
+      numRe.lastIndex = i;
+      const m = numRe.exec(text);
       if (!m) throw new Error("ERR_INVALID_JSON: invalid token");
       i += m[0].length;
     }

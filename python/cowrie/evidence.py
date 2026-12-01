@@ -11,7 +11,6 @@ Verification runs 100% offline via `libcowrie_core` (`cowrie verify-bundle` or `
 """
 from __future__ import annotations
 
-import base64
 import hashlib
 import time
 from typing import Any, Dict, List, Optional, Sequence
@@ -21,6 +20,21 @@ import cowrie
 TRUST_BUNDLE_SIGN_DOMAIN = b"COWRIE_TRUST_BUNDLE_V1\0"
 EVIDENCE_CONTENT_DOMAIN = b"COWRIE_EVIDENCE_BUNDLE_V1\0"
 EVIDENCE_SEAL_DOMAIN = b"COWRIE_EVIDENCE_SEAL_V1\0"
+_RESERVED_SENTINEL_KEYS = frozenset(("$bytes", "$tensor", "$float", "$map"))
+
+
+def _escape_plain_json_sentinels(obj: Any) -> Any:
+    """Wrap any dict containing reserved Cowrie JSON sentinel keys via `{"$map": ...}` so
+    `cowrie.encode_json` preserves literal plain-JSON tool arguments bit-for-bit identically to
+    `parse_plain_json_to_value` / `canonical_args_hash`."""
+    if isinstance(obj, dict):
+        escaped = {k: _escape_plain_json_sentinels(v) for k, v in obj.items()}
+        if any(k in _RESERVED_SENTINEL_KEYS for k in escaped):
+            return {"$map": escaped}
+        return escaped
+    if isinstance(obj, list):
+        return [_escape_plain_json_sentinels(v) for v in obj]
+    return obj
 
 
 def _encode_policy_frame(obj: Dict[str, Any]) -> bytes:
@@ -122,6 +136,8 @@ def pack_evidence_bundle(
     for appr in approvals:
         a = dict(appr)
         a["schema"] = "cowrie.approval.v1"
+        if "args" in a:
+            a["args"] = _escape_plain_json_sentinels(a["args"])
         content_frames.append(_encode_policy_frame(a))
 
     h = hashlib.sha256(EVIDENCE_CONTENT_DOMAIN)

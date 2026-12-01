@@ -117,22 +117,37 @@ class _ReusableSlabPool:
         self._free_pageable: list[torch.Tensor] = []
 
     def acquire(self, nbytes: int, want_pinned: bool) -> tuple[torch.Tensor, bool]:
+        reserve_pinned = False
         with self._lock:
             if want_pinned and nbytes <= self._pinned_cap:
                 for i, t in enumerate(self._free_pinned):
                     if t.numel() >= nbytes:
                         return self._free_pinned.pop(i), True
+                # Evict idle smaller pinned slabs if needed to avoid fragmentation starvation.
+                while self._pinned_in_use + nbytes > self._pinned_cap and self._free_pinned:
+                    evicted = self._free_pinned.pop(0)
+                    self._pinned_in_use = max(0, self._pinned_in_use - evicted.numel())
                 if self._pinned_in_use + nbytes <= self._pinned_cap:
-                    try:
-                        t = torch.empty(nbytes, dtype=torch.uint8, pin_memory=True)
-                        t.zero_()  # pre-fault once
-                        self._pinned_in_use += nbytes
-                        return t, True
-                    except RuntimeError:
-                        pass
-            for i, t in enumerate(self._free_pageable):
-                if t.numel() >= nbytes:
-                    return self._free_pageable.pop(i), False
+                    self._pinned_in_use += nbytes
+                    reserve_pinned = True
+            if not reserve_pinned:
+                for i, t in enumerate(self._free_pageable):
+                    if t.numel() >= nbytes:
+                        return self._free_pageable.pop(i), False
+        if reserve_pinned:
+            try:
+                t = torch.empty(nbytes, dtype=torch.uint8, pin_memory=True)
+                t.zero_()  # pre-fault once
+                return t, True
+            except Exception:
+                with self._lock:
+                    self._pinned_in_use = max(0, self._pinned_in_use - nbytes)
+                # Fall through to pageable fallback on RuntimeError; re-raise unexpected errors?
+                # Keep graceful fallback on RuntimeError (OOM / CUDA pin failure), else re-raise.
+                with self._lock:
+                    for i, fp in enumerate(self._free_pageable):
+                        if fp.numel() >= nbytes:
+                            return self._free_pageable.pop(i), False
         # Pre-faulted pageable fallback (for huge 32K-128K shards > pinned cap or CPU-only tests)
         t = torch.empty(nbytes, dtype=torch.uint8)
         t.zero_()
@@ -478,6 +493,7 @@ class CowrieKVConnectorV1(KVConnectorBase_V1, _SupportsHMA):
         self._spec_is_mla = _kv_cache_config_is_mla(kv_cache_config)
         self._requests_need_load: dict[str, tuple["Request", int]] = {}
         self._requests_pending_store: dict[str, "Request"] = {}
+        self._cached_sched_matches: dict[str, tuple[str, int, Path]] = {}
         extra = self._kv_transfer_config.kv_connector_extra_config or {}
         raw_dir = extra.get("cowrie_state_dir")
         self._storage_dir = Path(raw_dir) if raw_dir else _default_cache_dir()
@@ -699,11 +715,12 @@ class CowrieKVConnectorV1(KVConnectorBase_V1, _SupportsHMA):
         snap = self.get_stats()
         tmp_path = (
             self._storage_dir
-            / f"{_STATS_FILE_PREFIX}tmp.{self._pid}.{threading.get_ident()}.json"
+            / f"{_STATS_FILE_PREFIX}tmp.{self._pid}.{threading.get_ident()}.{time.time_ns()}.json"
         )
         try:
             payload = json.dumps(snap, sort_keys=True).encode("utf-8")
-            fd = os.open(str(tmp_path), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+            fd = os.open(str(tmp_path), flags, 0o600)
             try:
                 os.write(fd, payload)
             finally:
@@ -717,6 +734,23 @@ class CowrieKVConnectorV1(KVConnectorBase_V1, _SupportsHMA):
 
     def _make_topo_tag(self, tp_rank: int, pp_rank: int) -> str:
         return f"tp{tp_rank}of{self._tp_size}_pp{pp_rank}of{self._pp_size}"
+
+    def _rank_doc_cid(
+        self,
+        base_doc_cid: str,
+        tp_rank: Optional[int] = None,
+        pp_rank: Optional[int] = None,
+    ) -> str:
+        """Derive a rank-scoped `doc_cid` from the scheduler's broadcast `base_doc_cid`.
+        Preserves bit-exact `base_doc_cid` for single-rank (`tp_size==1 && pp_size==1`) and rank (0,0),
+        while giving every non-zero TP/PP rank a deterministic rank-bound CID preventing cross-rank swaps."""
+        if self._tp_size <= 1 and self._pp_size <= 1:
+            return base_doc_cid
+        r_tp = self._tp_rank if tp_rank is None else tp_rank
+        r_pp = self._pp_rank if pp_rank is None else pp_rank
+        if r_tp == 0 and r_pp == 0:
+            return base_doc_cid
+        return cowrie.sha256_hex(f"{base_doc_cid}|{self._make_topo_tag(r_tp, r_pp)}".encode("utf-8"))
 
     def _make_topo_salt(self, tp_rank: int, pp_rank: int, lora_tag: str = "base") -> str:
         topo = self._make_topo_tag(tp_rank, pp_rank)
@@ -823,6 +857,7 @@ class CowrieKVConnectorV1(KVConnectorBase_V1, _SupportsHMA):
     ) -> tuple[bool, Optional[dict[str, Any]]]:
         self._requests_need_load.pop(request.request_id, None)
         self._requests_pending_store.pop(request.request_id, None)
+        self._cached_sched_matches.pop(request.request_id, None)
         self._req_all_block_ids.pop(request.request_id, None)
         self._req_all_group_blocks.pop(request.request_id, None)
         with self._lock:
@@ -837,6 +872,7 @@ class CowrieKVConnectorV1(KVConnectorBase_V1, _SupportsHMA):
     ) -> tuple[bool, Optional[dict[str, Any]]]:
         self._requests_need_load.pop(request.request_id, None)
         self._requests_pending_store.pop(request.request_id, None)
+        self._cached_sched_matches.pop(request.request_id, None)
         self._req_all_block_ids.pop(request.request_id, None)
         self._req_all_group_blocks.pop(request.request_id, None)
         with self._lock:
@@ -909,17 +945,26 @@ class CowrieKVConnectorV1(KVConnectorBase_V1, _SupportsHMA):
         return lengths
 
     def _all_ranks_ready(
-        self, token_ids: list[int], num_tokens: int, mm_hashes: list[str], lora_tag: str
+        self, base_doc_cid: str, num_tokens: int
     ) -> bool:
         if self._tp_size <= 1 and self._pp_size <= 1:
             return True
         for r_tp in range(self._tp_size):
             for r_pp in range(self._pp_size):
-                rsalt = self._make_topo_salt(r_tp, r_pp, lora_tag)
-                rcid = _hash_prefix(token_ids, num_tokens, mm_hashes, rsalt)
+                rcid = self._rank_doc_cid(base_doc_cid, r_tp, r_pp)
                 rsp = self._shard_path(num_tokens, rcid, self._make_topo_tag(r_tp, r_pp))
                 if not rsp.is_file():
                     return False
+                if r_tp != self._tp_rank or r_pp != self._pp_rank:
+                    try:
+                        cowrie.probe_statepage_header(
+                            str(rsp),
+                            expected_model_sha=self._model_sha,
+                            expected_doc_cid=rcid,
+                            expected_runtime_id=VLLM_RUNTIME_ID,
+                        )
+                    except cowrie.CowrieError:
+                        return False
         return True
 
     def _find_longest_match(
@@ -936,19 +981,20 @@ class CowrieKVConnectorV1(KVConnectorBase_V1, _SupportsHMA):
             sp = self._shard_path(nt, cid)
             if not sp.is_file():
                 continue
-            if not self._all_ranks_ready(token_ids, nt, mm_hashes, lora_tag):
-                continue
             try:
-                cowrie.verify_statepage_file(
+                # O(1) header + HMAC + pin probe in scheduler thread (no multi-GB payload Merkle scan).
+                # Full payload Merkle verification runs unconditionally once inside worker `start_load_kv`.
+                cowrie.probe_statepage_header(
                     str(sp),
                     expected_model_sha=self._model_sha,
                     expected_doc_cid=cid,
-                    verify_hash=True,
                     expected_runtime_id=VLLM_RUNTIME_ID,
                 )
-                return cid, nt, sp
             except cowrie.CowrieError:
                 continue
+            if not self._all_ranks_ready(cid, nt):
+                continue
+            return cid, nt, sp
         return None
 
     # ==============================
@@ -966,6 +1012,7 @@ class CowrieKVConnectorV1(KVConnectorBase_V1, _SupportsHMA):
             _request_lora_tag(request),
         )
         if hit is None:
+            self._cached_sched_matches.pop(request.request_id, None)
             with self._lock:
                 self._stats["get_num_new_matched_tokens_calls"] += 1
                 self._stats["scheduler_misses"] += 1
@@ -973,11 +1020,13 @@ class CowrieKVConnectorV1(KVConnectorBase_V1, _SupportsHMA):
             return 0, False
         _, matched_tokens, _ = hit
         if matched_tokens <= num_computed_tokens:
+            self._cached_sched_matches.pop(request.request_id, None)
             with self._lock:
                 self._stats["get_num_new_matched_tokens_calls"] += 1
                 self._stats["scheduler_misses"] += 1
             self._flush_stats()
             return 0, False
+        self._cached_sched_matches[request.request_id] = hit
         new_matched = matched_tokens - num_computed_tokens
         with self._lock:
             self._stats["get_num_new_matched_tokens_calls"] += 1
@@ -992,8 +1041,9 @@ class CowrieKVConnectorV1(KVConnectorBase_V1, _SupportsHMA):
         blocks: "KVCacheBlocks",
         num_external_tokens: int,
     ) -> None:
+        cached = self._cached_sched_matches.pop(request.request_id, None)
         if num_external_tokens > 0:
-            hit = self._find_longest_match(
+            hit = cached if cached is not None else self._find_longest_match(
                 list(request.prompt_token_ids or []),
                 _extract_mm_hashes(request),
                 _request_lora_tag(request),
@@ -1055,7 +1105,7 @@ class CowrieKVConnectorV1(KVConnectorBase_V1, _SupportsHMA):
                             self._stats["saves_skipped_below_min_ctx"] += 1
                     else:
                         cid = _hash_prefix(token_ids, store_toks, mm_hashes, req_salt)
-                        if not self._shard_path(store_toks, cid).is_file():
+                        if not (self._shard_path(store_toks, cid).is_file() and self._all_ranks_ready(cid, store_toks)):
                             rm = CowrieReqMeta.build(
                                 new_req.req_id,
                                 token_ids,
@@ -1121,7 +1171,7 @@ class CowrieKVConnectorV1(KVConnectorBase_V1, _SupportsHMA):
                         mm_hashes = _extract_mm_hashes(request)
                         req_salt = self._make_topo_salt(self._tp_rank, self._pp_rank, _request_lora_tag(request))
                         cid = _hash_prefix(prompt_toks, target_store, mm_hashes, req_salt)
-                        if not self._shard_path(target_store, cid).is_file():
+                        if not (self._shard_path(target_store, cid).is_file() and self._all_ranks_ready(cid, target_store)):
                             rm = CowrieReqMeta.build(
                                 req_id,
                                 prompt_toks,
@@ -1194,13 +1244,14 @@ class CowrieKVConnectorV1(KVConnectorBase_V1, _SupportsHMA):
             if req.is_store:
                 continue
             any_load = True
-            sp = self._shard_path(req.num_tokens, req.doc_cid)
+            rank_cid = self._rank_doc_cid(req.doc_cid)
+            sp = self._shard_path(req.num_tokens, rank_cid)
             t_load0 = time.perf_counter()
             try:
                 with cowrie.MappedStatePageView(
                     str(sp),
                     expected_model_sha=self._model_sha,
-                    expected_doc_cid=req.doc_cid,
+                    expected_doc_cid=rank_cid,
                     expected_runtime_id=VLLM_RUNTIME_ID,
                     expected_kv_quant=kv_quant,
                     verify_hash=True,
@@ -1299,7 +1350,8 @@ class CowrieKVConnectorV1(KVConnectorBase_V1, _SupportsHMA):
                 self._stats["save_kv_layer_calls"] += 1
             for req in metadata.requests:
                 if req.is_store:
-                    self._v4_pending_save_reqs[(req.num_tokens, req.doc_cid)] = req
+                    rank_cid = self._rank_doc_cid(req.doc_cid)
+                    self._v4_pending_save_reqs[(req.num_tokens, rank_cid)] = req
             return
         is_mla = self._spec_is_mla or _is_mla_metadata(attn_metadata)
         layout = _detect_kv_layout(kv_layer, is_mla, self._block_size)
@@ -1311,7 +1363,8 @@ class CowrieKVConnectorV1(KVConnectorBase_V1, _SupportsHMA):
         for req in metadata.requests:
             if not req.is_store:
                 continue
-            key = (req.num_tokens, req.doc_cid)
+            rank_cid = self._rank_doc_cid(req.doc_cid)
+            key = (req.num_tokens, rank_cid)
             is_cuda = bool(getattr(kv_layer, "is_cuda", False))
             if (
                 self._fast_write_path
@@ -1377,20 +1430,24 @@ class CowrieKVConnectorV1(KVConnectorBase_V1, _SupportsHMA):
                         self._fast_staging[key] = {"skipped": True, "total_bytes": total_bytes}
                         continue
                     slab, is_pinned = self._slab_pool.acquire(total_bytes, want_pinned=is_cuda)
-                    kv_quant, _ = _kv_dtype_tag(tmp.dtype)
-                    entry = {
-                        "skipped": False,
-                        "slab": slab,
-                        "is_pinned": is_pinned,
-                        "total_bytes": total_bytes,
-                        "per_layer_bytes": per_layer_bytes,
-                        "kv_quant": kv_quant,
-                        "n_layers": n_layers,
-                        "seen": 0,
-                        "used_cuda": is_cuda,
-                        "device": kv_layer.device if is_cuda else None,
-                    }
-                    self._fast_staging[key] = entry
+                    try:
+                        kv_quant, _ = _kv_dtype_tag(tmp.dtype)
+                        entry = {
+                            "skipped": False,
+                            "slab": slab,
+                            "is_pinned": is_pinned,
+                            "total_bytes": total_bytes,
+                            "per_layer_bytes": per_layer_bytes,
+                            "kv_quant": kv_quant,
+                            "n_layers": n_layers,
+                            "seen": 0,
+                            "used_cuda": is_cuda,
+                            "device": kv_layer.device if is_cuda else None,
+                        }
+                        self._fast_staging[key] = entry
+                    except Exception:
+                        self._slab_pool.release(slab, is_pinned)
+                        raise
                 if entry["skipped"]:
                     continue
 
@@ -1435,7 +1492,7 @@ class CowrieKVConnectorV1(KVConnectorBase_V1, _SupportsHMA):
                 k_sl = kv_layer[blk_idx, 0, blk_off, ...].reshape(req.num_tokens, -1)
                 v_sl = kv_layer[blk_idx, 1, blk_off, ...].reshape(req.num_tokens, -1)
                 sliced = torch.stack((k_sl, v_sl), dim=0).contiguous().cpu()
-            self._staging.setdefault((req.num_tokens, req.doc_cid), []).append((layer_name, sliced))
+            self._staging.setdefault(key, []).append((layer_name, sliced))
 
     def _persist_shard_bg(
         self,
@@ -1539,13 +1596,14 @@ class CowrieKVConnectorV1(KVConnectorBase_V1, _SupportsHMA):
             if req.is_store:
                 continue
             any_load = True
-            sp = self._shard_path(req.num_tokens, req.doc_cid)
+            rank_cid = self._rank_doc_cid(req.doc_cid)
+            sp = self._shard_path(req.num_tokens, rank_cid)
             t_load0 = time.perf_counter()
             try:
                 with cowrie.MappedStatePageView(
                     str(sp),
                     expected_model_sha=self._model_sha,
-                    expected_doc_cid=req.doc_cid,
+                    expected_doc_cid=rank_cid,
                     expected_runtime_id=VLLM_RUNTIME_ID,
                     expected_kv_quant=-1,
                     verify_hash=True,
@@ -1581,6 +1639,11 @@ class CowrieKVConnectorV1(KVConnectorBase_V1, _SupportsHMA):
                         shape = tuple(int(x) for x in entry["shape"])
                         off = int(entry["offset"])
                         nb = int(entry["nbytes"])
+                        if off < 8 + m_len or nb < 0 or off + nb > n_bytes:
+                            raise ValueError(
+                                f"V4 layer {lname!r} byte slice [{off}:{off + nb}] out of bounds "
+                                f"(header_end={8 + m_len}, payload={n_bytes})"
+                            )
                         if g_idx < len(req.group_block_ids):
                             g_blks = req.group_block_ids[g_idx]
                         else:
@@ -1620,6 +1683,16 @@ class CowrieKVConnectorV1(KVConnectorBase_V1, _SupportsHMA):
         if any_load:
             self._flush_stats()
 
+    def _release_slab_safe(self, slab: torch.Tensor, is_pinned: bool, used_cuda: bool) -> None:
+        """Synchronize the async D2H stream before returning a CUDA-staged slab to the pool."""
+        if used_cuda and self._d2h_stream is not None:
+            try:
+                self._d2h_stream.synchronize()
+            except Exception:
+                pass
+        if self._slab_pool is not None:
+            self._slab_pool.release(slab, is_pinned)
+
     def _wait_for_save_v4(self, metadata: CowrieConnectorMetadata) -> None:
         """Self-describing block-opaque V4 multi-group StatePage save across ALL KV/SSM groups."""
         if not self._kv_caches:
@@ -1629,7 +1702,8 @@ class CowrieKVConnectorV1(KVConnectorBase_V1, _SupportsHMA):
         seen_keys: set[tuple[int, str]] = set()
         for req in metadata.requests:
             if req.is_store:
-                k = (req.num_tokens, req.doc_cid)
+                rank_cid = self._rank_doc_cid(req.doc_cid)
+                k = (req.num_tokens, rank_cid)
                 if k not in seen_keys:
                     seen_keys.add(k)
                     reqs_to_save.append(req)
@@ -1644,7 +1718,8 @@ class CowrieKVConnectorV1(KVConnectorBase_V1, _SupportsHMA):
             self._stats["wait_for_save_calls"] += 1
         any_change = False
         for req in reqs_to_save:
-            key = (req.num_tokens, req.doc_cid)
+            rank_cid = self._rank_doc_cid(req.doc_cid)
+            key = (req.num_tokens, rank_cid)
             with self._lock:
                 if key in self._inflight_saves:
                     continue
@@ -1711,10 +1786,12 @@ class CowrieKVConnectorV1(KVConnectorBase_V1, _SupportsHMA):
                 {"v": 4, "num_tokens": int(req.num_tokens), "mamba_mode": self._v4_mamba_mode, "layers": layer_entries},
                 separators=(",", ":"),
             ).encode("utf-8")
-            if 8 + len(manifest_bytes) > hdr_padded:
+            while 8 + len(manifest_bytes) > hdr_padded:
+                old_hdr_padded = hdr_padded
                 hdr_padded = ((8 + len(manifest_bytes) + 4095) // 4096) * 4096
+                delta = hdr_padded - old_hdr_padded
                 for e in layer_entries:
-                    e["offset"] = hdr_padded + (e["offset"] - (hdr_padded - 4096))
+                    e["offset"] += delta
                 manifest_bytes = json.dumps(
                     {"v": 4, "num_tokens": int(req.num_tokens), "mamba_mode": self._v4_mamba_mode, "layers": layer_entries},
                     separators=(",", ":"),
@@ -1733,39 +1810,59 @@ class CowrieKVConnectorV1(KVConnectorBase_V1, _SupportsHMA):
                 self._stats["saves_submitted"] += 1
                 any_change = True
 
-            slab, is_pinned = self._slab_pool.acquire(total_bytes, want_pinned=used_cuda)
-            hdr_raw = b"CWV4" + struct.pack("<I", len(manifest_bytes)) + manifest_bytes
-            slab[: len(hdr_raw)].copy_(torch.frombuffer(bytearray(hdr_raw), dtype=torch.uint8))
-            if used_cuda and cuda_dev is not None:
-                if self._d2h_stream is None:
-                    self._d2h_stream = torch.cuda.Stream(device=cuda_dev)
-                self._d2h_stream.wait_stream(torch.cuda.current_stream(device=cuda_dev))
-                with torch.cuda.stream(self._d2h_stream):
+            slab: Optional[torch.Tensor] = None
+            is_pinned = False
+            try:
+                slab, is_pinned = self._slab_pool.acquire(total_bytes, want_pinned=used_cuda)
+                hdr_raw = b"CWV4" + struct.pack("<I", len(manifest_bytes)) + manifest_bytes
+                slab[: len(hdr_raw)].copy_(torch.frombuffer(bytearray(hdr_raw), dtype=torch.uint8))
+                # Zero header padding and inter-layer 64B alignment gaps on reused slabs (no cross-request bleed).
+                if len(hdr_raw) < hdr_padded:
+                    slab[len(hdr_raw):hdr_padded].zero_()
+                prev_end = hdr_padded
+                for _, rel_off, nb in gathered:
+                    off = hdr_padded + rel_off
+                    if off > prev_end:
+                        slab[prev_end:off].zero_()
+                    prev_end = off + nb
+                if used_cuda and cuda_dev is not None:
+                    if self._d2h_stream is None:
+                        self._d2h_stream = torch.cuda.Stream(device=cuda_dev)
+                    self._d2h_stream.wait_stream(torch.cuda.current_stream(device=cuda_dev))
+                    with torch.cuda.stream(self._d2h_stream):
+                        for tmp, rel_off, nb in gathered:
+                            off = hdr_padded + rel_off
+                            dst_view = slab[off : off + nb].view(tmp.dtype).reshape(tmp.shape)
+                            dst_view.copy_(tmp, non_blocking=is_pinned)
+                            tmp.record_stream(self._d2h_stream)
+                    cuda_event = torch.cuda.Event()
+                    cuda_event.record(self._d2h_stream)
+                else:
                     for tmp, rel_off, nb in gathered:
                         off = hdr_padded + rel_off
-                        dst_view = slab[off : off + nb].view(tmp.dtype).reshape(tmp.shape)
-                        dst_view.copy_(tmp, non_blocking=is_pinned)
-                        tmp.record_stream(self._d2h_stream)
-                cuda_event = torch.cuda.Event()
-                cuda_event.record(self._d2h_stream)
-            else:
-                for tmp, rel_off, nb in gathered:
-                    off = hdr_padded + rel_off
-                    slab[off : off + nb].view(tmp.dtype).reshape(tmp.shape).copy_(tmp)
-                cuda_event = None
+                        slab[off : off + nb].view(tmp.dtype).reshape(tmp.shape).copy_(tmp)
+                    cuda_event = None
 
-            sp = self._shard_path(req.num_tokens, req.doc_cid)
-            self._io_pool.submit(
-                self._persist_slab_bg,
-                sp,
-                req.num_tokens,
-                req.doc_cid,
-                0,
-                slab,
-                total_bytes,
-                is_pinned,
-                cuda_event,
-            )
+                sp = self._shard_path(req.num_tokens, rank_cid)
+                self._io_pool.submit(
+                    self._persist_slab_bg,
+                    sp,
+                    req.num_tokens,
+                    rank_cid,
+                    0,
+                    slab,
+                    total_bytes,
+                    is_pinned,
+                    cuda_event,
+                )
+            except Exception:
+                if slab is not None:
+                    self._release_slab_safe(slab, is_pinned, used_cuda)
+                with self._lock:
+                    self._inflight_saves.discard(key)
+                    self._inflight_bytes = max(0, self._inflight_bytes - total_bytes)
+                    self._stats["saves_failed"] += 1
+                raise
         if any_change:
             self._flush_stats()
 
@@ -1781,89 +1878,115 @@ class CowrieKVConnectorV1(KVConnectorBase_V1, _SupportsHMA):
         with self._lock:
             self._stats["wait_for_save_calls"] += 1
         any_change = False
-        for req in metadata.requests:
-            key = (req.num_tokens, req.doc_cid)
-            if not req.is_store:
-                continue
-            if key in self._fast_staging:
-                entry = self._fast_staging.pop(key)
-                nbytes = int(entry["total_bytes"])
-                if entry.get("skipped"):
+        try:
+            for req in metadata.requests:
+                rank_cid = self._rank_doc_cid(req.doc_cid)
+                key = (req.num_tokens, rank_cid)
+                if not req.is_store:
+                    continue
+                if key in self._fast_staging:
+                    entry = self._fast_staging.pop(key)
+                    nbytes = int(entry["total_bytes"])
+                    if entry.get("skipped"):
+                        with self._lock:
+                            self._stats["saves_skipped_inflight_cap"] += 1
+                            any_change = True
+                        continue
+                    slab = entry["slab"]
+                    is_pinned = bool(entry["is_pinned"])
+                    used_cuda = bool(entry.get("used_cuda", False))
+                    if entry["seen"] != entry["n_layers"]:
+                        self._release_slab_safe(slab, is_pinned, used_cuda)
+                        continue
+                    cuda_event = None
+                    if used_cuda and self._d2h_stream is not None:
+                        cuda_event = torch.cuda.Event()
+                        cuda_event.record(self._d2h_stream)
+                    aborted = False
                     with self._lock:
-                        self._stats["saves_skipped_inflight_cap"] += 1
-                        any_change = True
+                        if key in self._inflight_saves:
+                            aborted = True
+                        elif self._max_inflight_bytes > 0 and (self._inflight_bytes + nbytes) > self._max_inflight_bytes:
+                            self._stats["saves_skipped_inflight_cap"] += 1
+                            any_change = True
+                            aborted = True
+                        else:
+                            self._inflight_saves.add(key)
+                            self._inflight_bytes += nbytes
+                            self._stats["saves_submitted"] += 1
+                            any_change = True
+                    if aborted:
+                        self._release_slab_safe(slab, is_pinned, used_cuda)
+                        continue
+                    sp = self._shard_path(req.num_tokens, rank_cid)
+                    try:
+                        self._io_pool.submit(
+                            self._persist_slab_bg,
+                            sp,
+                            req.num_tokens,
+                            rank_cid,
+                            int(entry["kv_quant"]),
+                            slab,
+                            nbytes,
+                            is_pinned,
+                            cuda_event,
+                        )
+                    except Exception:
+                        self._release_slab_safe(slab, is_pinned, used_cuda)
+                        with self._lock:
+                            self._inflight_saves.discard(key)
+                            self._inflight_bytes = max(0, self._inflight_bytes - nbytes)
+                            self._stats["saves_failed"] += 1
+                        raise
                     continue
-                slab = entry["slab"]
-                is_pinned = bool(entry["is_pinned"])
-                if entry["seen"] != entry["n_layers"]:
-                    if self._slab_pool is not None:
-                        self._slab_pool.release(slab, is_pinned)
+
+                if key not in self._staging:
                     continue
-                cuda_event = None
-                if entry["used_cuda"] and self._d2h_stream is not None:
-                    cuda_event = torch.cuda.Event()
-                    cuda_event.record(self._d2h_stream)
+                items = self._staging.pop(key)
+                items.sort(key=lambda kv: kv[0])
+                stacked = torch.stack([t for _, t in items], dim=0).contiguous()
+                kv_quant, _ = _kv_dtype_tag(stacked.dtype)
+                raw_bytes = stacked.view(torch.uint8).numpy().tobytes()
+                nbytes = len(raw_bytes)
                 with self._lock:
                     if key in self._inflight_saves:
-                        if self._slab_pool is not None:
-                            self._slab_pool.release(slab, is_pinned)
                         continue
                     if self._max_inflight_bytes > 0 and (self._inflight_bytes + nbytes) > self._max_inflight_bytes:
                         self._stats["saves_skipped_inflight_cap"] += 1
                         any_change = True
-                        if self._slab_pool is not None:
-                            self._slab_pool.release(slab, is_pinned)
+                        logger.warning(
+                            "Skipping Cowrie KV save (%d B): host-RAM inflight cap %d B reached",
+                            nbytes,
+                            self._max_inflight_bytes,
+                        )
                         continue
                     self._inflight_saves.add(key)
                     self._inflight_bytes += nbytes
                     self._stats["saves_submitted"] += 1
                     any_change = True
-                sp = self._shard_path(req.num_tokens, req.doc_cid)
-                self._io_pool.submit(
-                    self._persist_slab_bg,
-                    sp,
-                    req.num_tokens,
-                    req.doc_cid,
-                    int(entry["kv_quant"]),
-                    slab,
-                    nbytes,
-                    is_pinned,
-                    cuda_event,
-                )
-                continue
-
-            if key not in self._staging:
-                continue
-            items = self._staging.pop(key)
-            items.sort(key=lambda kv: kv[0])
-            stacked = torch.stack([t for _, t in items], dim=0).contiguous()
-            kv_quant, _ = _kv_dtype_tag(stacked.dtype)
-            raw_bytes = stacked.view(torch.uint8).numpy().tobytes()
-            nbytes = len(raw_bytes)
-            with self._lock:
-                if key in self._inflight_saves:
-                    continue
-                if self._max_inflight_bytes > 0 and (self._inflight_bytes + nbytes) > self._max_inflight_bytes:
-                    self._stats["saves_skipped_inflight_cap"] += 1
-                    any_change = True
-                    logger.warning(
-                        "Skipping Cowrie KV save (%d B): host-RAM inflight cap %d B reached",
-                        nbytes,
-                        self._max_inflight_bytes,
+                sp = self._shard_path(req.num_tokens, rank_cid)
+                try:
+                    self._io_pool.submit(
+                        self._persist_shard_bg, sp, req.num_tokens, rank_cid, kv_quant, raw_bytes
                     )
-                    continue
-                self._inflight_saves.add(key)
-                self._inflight_bytes += nbytes
-                self._stats["saves_submitted"] += 1
-                any_change = True
-            sp = self._shard_path(req.num_tokens, req.doc_cid)
-            self._io_pool.submit(
-                self._persist_shard_bg, sp, req.num_tokens, req.doc_cid, kv_quant, raw_bytes
-            )
-        self._staging.clear()
-        self._fast_staging.clear()
-        if any_change:
-            self._flush_stats()
+                except Exception:
+                    with self._lock:
+                        self._inflight_saves.discard(key)
+                        self._inflight_bytes = max(0, self._inflight_bytes - nbytes)
+                        self._stats["saves_failed"] += 1
+                    raise
+        finally:
+            self._staging.clear()
+            for orphan in self._fast_staging.values():
+                if not orphan.get("skipped") and "slab" in orphan:
+                    self._release_slab_safe(
+                        orphan["slab"],
+                        bool(orphan.get("is_pinned", False)),
+                        bool(orphan.get("used_cuda", False)),
+                    )
+            self._fast_staging.clear()
+            if any_change:
+                self._flush_stats()
 
 
 def register_vllm_plugin() -> None:
