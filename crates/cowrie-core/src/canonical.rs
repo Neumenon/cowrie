@@ -27,6 +27,34 @@ fn charge_budget(used_bytes: &mut usize, add: usize) -> Result<(), CowrieError> 
     Ok(())
 }
 
+/// Explicit two-step container-count guard distinguishing allocation-budget lies from wire truncation:
+/// 1. Allocation / decoded-byte budget check: if the declared count's minimum decoded footprint
+///    (`decoded_bytes + count * min_decoded_per_item`) overflows or exceeds `MAX_DECODED_BYTES`,
+///    reject with `ERR_ALLOC_LIMIT (18)` — preserving frozen v1.2 OOM DoS vectors (`D03`–`D05`).
+/// 2. Wire-truncation check: if the declared count's minimum wire footprint
+///    (`count * min_wire_per_item`) exceeds `remaining`, reject with `ERR_TRUNCATED (1)` —
+///    ensuring every prefix cut of any valid container frame reports `ERR_TRUNCATED (1)`.
+#[inline]
+fn check_container_count(
+    count: u64,
+    remaining: usize,
+    decoded_bytes: usize,
+    min_decoded_per_item: u64,
+    min_wire_per_item: u64,
+) -> Result<(), CowrieError> {
+    let min_budget = count
+        .checked_mul(min_decoded_per_item)
+        .and_then(|b| b.checked_add(decoded_bytes as u64));
+    if min_budget.map_or(true, |tot| tot > MAX_DECODED_BYTES as u64) {
+        return Err(CowrieError::AllocLimit);
+    }
+    let min_wire = count.checked_mul(min_wire_per_item);
+    if min_wire.map_or(true, |need| need > remaining as u64) {
+        return Err(CowrieError::Truncated);
+    }
+    Ok(())
+}
+
 pub const TAG_NULL: u8 = 0x00;
 pub const TAG_FALSE: u8 = 0x01;
 pub const TAG_TRUE: u8 = 0x02;
@@ -485,9 +513,7 @@ where
 
     let mut pos = 8usize;
     let nkeys_u64 = decode_uvarint_strict(buf, &mut pos)?;
-    if nkeys_u64 > (buf.len() - pos) as u64 {
-        return Err(CowrieError::AllocLimit);
-    }
+    check_container_count(nkeys_u64, buf.len() - pos, 0, 16, 1)?;
     let nkeys = nkeys_u64 as usize;
 
     let mut key_lens = KeyLenStore::new(nkeys);
@@ -601,9 +627,7 @@ where
             }
             TAG_ARRAY => {
                 let n64 = decode_uvarint_strict(buf, pos)?;
-                if n64 > (buf.len() - *pos) as u64 {
-                    return Err(CowrieError::AllocLimit);
-                }
+                check_container_count(n64, buf.len() - *pos, *decoded_bytes, 32, 1)?;
                 for _ in 0..(n64 as usize) {
                     ver(buf, pos, nkeys, key_lens, used, decoded_bytes, on_tensor_ref, depth + 1)?;
                 }
@@ -611,9 +635,7 @@ where
             }
             TAG_MAP => {
                 let n64 = decode_uvarint_strict(buf, pos)?;
-                if n64.saturating_mul(2) > (buf.len() - *pos) as u64 {
-                    return Err(CowrieError::AllocLimit);
-                }
+                check_container_count(n64, buf.len() - *pos, *decoded_bytes, 64, 2)?;
                 let mut prev_idx: isize = -1;
                 for _ in 0..(n64 as usize) {
                     let ki_u64 = decode_uvarint_strict(buf, pos)?;
@@ -701,9 +723,7 @@ pub fn decode_frame_strict(buf: &[u8]) -> Result<DecodedFrame, CowrieError> {
 
     let mut pos = 8usize;
     let nkeys_u64 = decode_uvarint_strict(buf, &mut pos)?;
-    if nkeys_u64 > (buf.len() - pos) as u64 {
-        return Err(CowrieError::AllocLimit);
-    }
+    check_container_count(nkeys_u64, buf.len() - pos, 0, 16, 1)?;
     let nkeys = nkeys_u64 as usize;
 
     let mut keys: Vec<&str> = Vec::with_capacity(nkeys.min(4096));
@@ -818,9 +838,7 @@ pub fn decode_frame_strict(buf: &[u8]) -> Result<DecodedFrame, CowrieError> {
             }
             TAG_ARRAY => {
                 let n64 = decode_uvarint_strict(buf, pos)?;
-                if n64 > (buf.len() - *pos) as u64 {
-                    return Err(CowrieError::AllocLimit);
-                }
+                check_container_count(n64, buf.len() - *pos, *decoded_bytes, 32, 1)?;
                 let n = n64 as usize;
                 let mut v = Vec::with_capacity(n.min(4096));
                 for _ in 0..n {
@@ -830,9 +848,7 @@ pub fn decode_frame_strict(buf: &[u8]) -> Result<DecodedFrame, CowrieError> {
             }
             TAG_MAP => {
                 let n64 = decode_uvarint_strict(buf, pos)?;
-                if n64.saturating_mul(2) > (buf.len() - *pos) as u64 {
-                    return Err(CowrieError::AllocLimit);
-                }
+                check_container_count(n64, buf.len() - *pos, *decoded_bytes, 64, 2)?;
                 let n = n64 as usize;
                 let mut v = Vec::with_capacity(n.min(4096));
                 let mut prev_idx: isize = -1;

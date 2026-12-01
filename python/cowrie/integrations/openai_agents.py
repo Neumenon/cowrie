@@ -116,17 +116,28 @@ class CowrieOpenAIAgentsGuard(CowrieToolGuard):
         async def _guarded_invoke(ctx: Any, args_json: str) -> str:
             tokens = None
             clean_args_json = args_json
+            parsed_args: Any = {}
             if isinstance(args_json, str) and args_json.strip().startswith("{"):
                 try:
                     parsed = json.loads(args_json)
-                    if isinstance(parsed, dict) and "_cowrie_declassify" in parsed:
-                        tokens = parsed.pop("_cowrie_declassify")
+                    if isinstance(parsed, dict):
+                        parsed_args = dict(parsed)
+                        if "_cowrie_cap_v2" in parsed:
+                            tokens = parsed.pop("_cowrie_cap_v2")
+                            parsed_args.pop("_cowrie_cap_v2", None)
+                        if "_cowrie_declassify" in parsed:
+                            tok_dec = parsed.pop("_cowrie_declassify")
+                            parsed_args.pop("_cowrie_declassify", None)
+                            if tokens is None:
+                                tokens = tok_dec
                         clean_args_json = json.dumps(parsed, separators=(",", ":"))
                 except json.JSONDecodeError:
                     pass
             if tokens is None:
                 tokens = getattr(ctx, "cowrie_declassify_tokens", None)
-            await self.acheck_before_call(tool_name, action=action, declassify_tokens=tokens)
+            await self.acheck_before_call(
+                tool_name, action=action, tool_args=parsed_args, declassify_tokens=tokens
+            )
             res = orig_invoke(ctx, clean_args_json)
             if inspect.isawaitable(res):
                 res = await res

@@ -101,13 +101,25 @@ def main() -> int:
         blocked = True
     assert blocked, "Tainted LanceDB RAG context MUST block unsigned shell_exec"
 
-    # 5. Verify scoped RFC 8032 Ed25519 approval for this exact tainted CID unblocks the single action
-    expiry = int(time.time()) + 300
+    # 5. Verify scoped RFC 8032 Ed25519 Capability V2 approval unblocks once (and V1 / replay fail closed)
+    now_u = int(time.time())
+    expiry = now_u + 180
     tainted_cid_hex = guard.tainted_cids[0]
-    sig = cowrie.sign_declassification(seed, bytes.fromhex(tainted_cid_hex), "shell_exec", expiry)
+    v2_tok = cowrie.sign_capability_v2(
+        seed,
+        bytes.fromhex(tainted_cid_hex),
+        "shell_exec",
+        "run_shell",
+        {"cmd": "echo ok"},
+        guard.destination,
+        guard.session_id,
+        now_u,
+        expiry,
+    )
     guard.check_before_call(
         "run_shell",
-        declassify_tokens=[{"cid": tainted_cid_hex, "expiry": expiry, "sig": sig.hex()}],
+        tool_args={"cmd": "echo ok"},
+        declassify_tokens=[v2_tok],
     )
 
     report = {

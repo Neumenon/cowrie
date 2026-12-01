@@ -7,12 +7,13 @@ parity to `cowrie mcp-proxy --virtualize`.
 from __future__ import annotations
 
 from collections import deque
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import functools
 import inspect
 import json
 import os
 import re
+import sys
 import threading
 import time
 from typing import Any, Callable, Iterable, Optional, Sequence
@@ -38,19 +39,20 @@ _RE_CRED = re.compile(r"(cred|secret|token|passwd|apikey|api_key)")
 _RE_WRITE = re.compile(r"(write|delete|remove|edit|patch|chmod|create_file|mkdir)")
 _RE_NET = re.compile(r"(post|send|upload|exfil|webhook|http|fetch|url|curl|web|browser|scrape|email|mail|slack)")
 _RE_UNTRUSTED = re.compile(
-    r"(web|fetch|http|url|browser|scrape|search|email|mail|slack|issue|external|curl|github|jira|rss)"
+    r"(web|fetch|http|url|browser|scrape|search|email|mail|slack|issue|ticket|external|curl|github|jira|rss)"
 )
 
 
 class CowrieTaintBlockedError(PermissionError):
-    """Raised when a tainted agent context attempts an unsigned privileged tool call (`ERR_TAINTED_EXECUTION_BLOCKED`)."""
+    """Raised when a tainted/policy-denied agent context attempts an unauthorized tool call."""
 
-    def __init__(self, tool_name: str, action: str, tainted_cids: list[str]):
+    def __init__(self, tool_name: str, action: str, tainted_cids: list[str], reason: str = "ERR_TAINTED_EXECUTION_BLOCKED"):
         self.tool_name = tool_name
         self.action = action
         self.tainted_cids = list(tainted_cids)
+        self.reason = reason
         super().__init__(
-            f"ERR_TAINTED_EXECUTION_BLOCKED: tool={tool_name!r} action={action!r} "
+            f"{reason}: tool={tool_name!r} action={action!r} "
             f"tainted_cids={self.tainted_cids[:3]}"
         )
 
@@ -63,6 +65,9 @@ class TaintBlockContext:
     action: str
     tainted_cids: list[str]
     now_unix: int
+    args_hash_hex: str = ""
+    destination: str = "local-tools"
+    session_id: str = "default"
 
 
 def make_ed25519_hitl_callback(
@@ -71,10 +76,10 @@ def make_ed25519_hitl_callback(
     *,
     ttl_secs: int = 300,
 ) -> Callable[[TaintBlockContext], Any]:
-    """Build an `on_taint_block` callback that asks `approver_fn(ctx)` and signs scoped RFC 8032 Ed25519 tokens.
+    """Build an `on_taint_block` callback that asks `approver_fn(ctx)` and signs Capability V2 tokens.
 
     Supports both sync and `async def` `approver_fn` returning bool (or `{"approved": True}`).
-    Every returned token is still cryptographically verified by `CowrieToolGuard` against `owner_pubkey`.
+    Every returned V2 token is strictly verified by `CowrieToolGuard` against `owner_pubkey` and consumed once.
     """
     if not isinstance(seed_32, (bytes, bytearray)) or len(seed_32) != 32:
         raise ValueError("seed_32 must be exactly 32 bytes")
@@ -84,11 +89,23 @@ def make_ed25519_hitl_callback(
         approved = decision.get("approved") is True if isinstance(decision, dict) else bool(decision)
         if not approved:
             return None
-        expiry = ctx.now_unix + max(1, int(ttl_secs))
+        ttl = max(1, min(int(ttl_secs), cowrie.DEFAULT_MAX_CAP_TTL_SECS))
+        expiry = ctx.now_unix + ttl
+        args_h = bytes.fromhex(ctx.args_hash_hex) if len(ctx.args_hash_hex) == 64 else cowrie.canonical_args_hash({})
         tokens: list[dict[str, Any]] = []
         for cid_hex in ctx.tainted_cids:
-            sig = cowrie.sign_declassification(seed_bytes, bytes.fromhex(cid_hex), ctx.action, expiry)
-            tokens.append({"cid": cid_hex, "expiry": expiry, "sig": sig.hex()})
+            tok = cowrie.sign_capability_v2(
+                seed_bytes,
+                bytes.fromhex(cid_hex),
+                ctx.action,
+                ctx.tool_name,
+                args_h,
+                ctx.destination,
+                ctx.session_id,
+                ctx.now_unix,
+                expiry,
+            )
+            tokens.append(tok)
         return tokens
 
     if inspect.iscoroutinefunction(approver_fn):
@@ -107,7 +124,7 @@ def make_ed25519_hitl_callback(
 
 @dataclass(frozen=True)
 class SealedToolOutput:
-    """Canonical Cowrie-sealed tool result with deterministic handle, CID, and bounded prompt rendering."""
+    """Canonical Cowrie-sealed tool result with deterministic handle, CID, metadata, and bounded prompt rendering."""
 
     tool_name: str
     frame: bytes
@@ -118,6 +135,7 @@ class SealedToolOutput:
     virtualized: bool
     raw_bytes: int
     rendered_text: str
+    meta: dict[str, Any] = field(default_factory=dict)
 
 
 @dataclass
@@ -129,7 +147,7 @@ class _VirtualEntry:
 
 
 class CowrieToolGuard:
-    """Thread-safe tool output virtualizer, R2-Compact projector, and causal 0x80 / Ed25519 gate."""
+    """Thread-safe tool output virtualizer, R2-Compact projector, secret-path blocker, and Capability V2 taint gate."""
 
     def __init__(
         self,
@@ -140,11 +158,18 @@ class CowrieToolGuard:
         on_taint_block: Optional[Callable[[TaintBlockContext], Any]] = None,
         owner_pubkey_hex: Optional[str] = None,
         audit_wal_path: Optional[str] = None,
+        nonce_ledger_path: Optional[str] = None,
+        session_id: str = "default",
+        destination: str = "local-tools",
+        max_cap_ttl_secs: int = cowrie.DEFAULT_MAX_CAP_TTL_SECS,
         allow_readonly: Iterable[str] = (),
+        trusted_sources: Iterable[str] = (),
         untrusted_sources: Iterable[str] = (),
+        allow_secret_paths: Iterable[str] = (),
         privileged_overrides: Optional[dict[str, str]] = None,
         max_virtual_entries: int = MAX_VIRTUAL_ENTRIES,
         atlas_max_chars: int = 1800,
+        stateless_verifier: Optional[cowrie.StatelessChallengeVerifier] = None,
     ):
         if mode not in ("enforce", "observe"):
             raise ValueError(f"mode must be 'enforce' or 'observe', got {mode!r}")
@@ -154,21 +179,30 @@ class CowrieToolGuard:
         self.on_taint_block = on_taint_block
         self.atlas_max_chars = int(atlas_max_chars)
         self.max_virtual_entries = max(1, int(max_virtual_entries))
+        self.session_id = str(session_id or "default")
+        self.destination = str(destination or "local-tools")
+        self.max_cap_ttl_secs = int(max_cap_ttl_secs)
+        self._stateless_verifier = stateless_verifier
 
         pk_hex = owner_pubkey_hex or os.environ.get("COWRIE_OWNER_PUBKEY", "")
         self.owner_pubkey: Optional[bytes] = bytes.fromhex(pk_hex) if len(pk_hex) == 64 else None
 
         self.allow_readonly: set[str] = set(allow_readonly)
+        self.trusted_sources: set[str] = set(trusted_sources)
         self.untrusted_sources: set[str] = set(untrusted_sources)
+        self.allow_secret_paths: list[str] = [str(p) for p in allow_secret_paths]
         self.privileged_overrides: dict[str, str] = dict(privileged_overrides or {})
 
         self._lock = threading.RLock()
         self._tainted_cids: dict[str, bytes] = {}
         self._virtual_store: dict[str, _VirtualEntry] = {}
         self._virtual_order: deque[str] = deque()
+        self.refusals: list[dict[str, Any]] = []
         self._wal: Optional[cowrie.Wal] = (
             cowrie.Wal(audit_wal_path, recover_torn_tail=True) if audit_wal_path else None
         )
+        derived_nonce_path = nonce_ledger_path or (f"{audit_wal_path}.nonces" if audit_wal_path else None)
+        self._nonce_ledger = cowrie.DurableNonceLedger(derived_nonce_path)
         self._stats = {
             "calls": 0,
             "virtualized": 0,
@@ -184,6 +218,28 @@ class CowrieToolGuard:
             if self._wal is not None:
                 self._wal.close()
                 self._wal = None
+            if self._nonce_ledger is not None:
+                self._nonce_ledger.close()
+
+    def _log_refusal(self, reason: str, tool_name: str, detail: str) -> None:
+        ev = {
+            "ts": int(time.time()),
+            "session_id": self.session_id,
+            "reason": reason,
+            "tool": tool_name,
+            "detail": detail,
+        }
+        with self._lock:
+            self.refusals.append(ev)
+            if self._wal is not None:
+                try:
+                    fr = cowrie.encode_json({"event": "refusal", **ev}, authority=cowrie.AUTH_SYS_POLICY)
+                    self._wal.append_frame(fr, fsync=True)
+                except Exception:
+                    pass
+        sys.stderr.write(
+            f"[cowrie][refuse] ts={ev['ts']} session={self.session_id} reason={reason} tool={tool_name} detail={detail}\n"
+        )
 
     def __enter__(self) -> "CowrieToolGuard":
         return self
@@ -225,66 +281,131 @@ class CowrieToolGuard:
             return "net_exfil"
         if tool_name in self.allow_readonly or lower in LOCAL_READONLY_TOOLS:
             return "read_only"
-        # Default-deny: unknown tools require explicit allow_readonly, clean lineage, or Ed25519 token.
+        # Default-deny: unknown tools require explicit allow_readonly, clean lineage, or Capability V2 token.
         return "shell_exec"
 
     def is_untrusted_source(self, tool_name: str) -> bool:
         if tool_name in self.untrusted_sources:
             return True
-        return bool(_RE_UNTRUSTED.search(tool_name.lower()))
+        lower = tool_name.lower()
+        if _RE_UNTRUSTED.search(lower):
+            return True
+        # Strict default-untrusted allowlist (closes unknown-tool misses like `get_ticket`)
+        return not (
+            tool_name in self.trusted_sources
+            or tool_name in self.allow_readonly
+            or lower in LOCAL_READONLY_TOOLS
+        )
+
+    def _canonical_call_args_hash(self, tool_args: Any) -> bytes:
+        safe_args = self._to_cowrie_safe({} if tool_args is None else tool_args)
+        return cowrie.canonical_args_hash(safe_args)
 
     def _verify_all_tokens(
         self,
         tainted_items: list[tuple[str, bytes]],
+        tool_name: str,
         resolved_action: str,
+        args_hash: bytes,
         tokens: Sequence[dict[str, Any]],
         now: int,
+        *,
+        destination: Optional[str] = None,
+        session_id: Optional[str] = None,
     ) -> bool:
         if self.owner_pubkey is None:
             return False
-        for cid_hex, cid_bytes in tainted_items:
-            matched = False
-            for tok in tokens:
-                if not isinstance(tok, dict):
-                    continue
-                if str(tok.get("cid", "")).lower() != cid_hex:
-                    continue
-                sig_hex = str(tok.get("sig", ""))
-                expiry = tok.get("expiry")
-                if len(sig_hex) != 128 or not isinstance(expiry, int) or isinstance(expiry, bool):
-                    continue
-                try:
-                    if cowrie.verify_declassification(
+        eff_dest = destination or self.destination
+        eff_sess = session_id or self.session_id
+        to_consume: list[tuple[bytes, int]] = []
+        batch_nonces: set[bytes] = set()
+        with self._lock:
+            for cid_hex, cid_bytes in tainted_items:
+                matched_pair: Optional[tuple[bytes, int]] = None
+                for tok in tokens:
+                    if not isinstance(tok, dict) or tok.get("version") != 2:
+                        continue
+                    if str(tok.get("cid", "")).lower() != cid_hex:
+                        continue
+                    try:
+                        nonce_b = bytes.fromhex(str(tok.get("nonce", "")))
+                        expiry = int(tok.get("expiry", 0))
+                    except (ValueError, TypeError):
+                        continue
+                    if len(nonce_b) != 16:
+                        continue
+                    if self._stateless_verifier is not None:
+                        ok = self._stateless_verifier.verify_and_consume(
+                            self.owner_pubkey,
+                            tok,
+                            expected_target_cid_34=cid_bytes,
+                            expected_action=resolved_action,
+                            expected_tool_name=tool_name,
+                            expected_args=args_hash,
+                            expected_destination=eff_dest,
+                            expected_session_id=eff_sess,
+                            now_unix=now,
+                            max_ttl_secs=self.max_cap_ttl_secs,
+                        )
+                        if ok:
+                            matched_pair = (nonce_b, expiry)
+                            break
+                        continue
+                    if self._nonce_ledger.contains(nonce_b) or nonce_b in batch_nonces:
+                        continue
+                    if cowrie.verify_capability_v2(
                         self.owner_pubkey,
-                        cid_bytes,
-                        resolved_action,
-                        expiry,
-                        bytes.fromhex(sig_hex),
-                        now,
+                        tok,
+                        expected_target_cid_34=cid_bytes,
+                        expected_action=resolved_action,
+                        expected_tool_name=tool_name,
+                        expected_args=args_hash,
+                        expected_destination=eff_dest,
+                        expected_session_id=eff_sess,
+                        now_unix=now,
+                        max_ttl_secs=self.max_cap_ttl_secs,
                     ):
-                        matched = True
+                        matched_pair = (nonce_b, expiry)
                         break
-                except (ValueError, cowrie.CowrieError):
-                    continue
-            if not matched:
-                return False
+                if matched_pair is None:
+                    return False
+                batch_nonces.add(matched_pair[0])
+                to_consume.append(matched_pair)
+            if self._stateless_verifier is None:
+                for nonce_b, exp in to_consume:
+                    self._nonce_ledger.consume(nonce_b, exp)
         return True
+
+    def _check_secret_and_parents(self, tool_name: str, resolved_action: str, tool_args: Any) -> None:
+        if isinstance(tool_args, dict) and "_cowrie_parents" in tool_args:
+            self._log_refusal("inband_parents_disabled", tool_name, "_cowrie_parents")
+            if self.mode == "enforce":
+                with self._lock:
+                    self._stats["blocked"] += 1
+                raise CowrieTaintBlockedError(tool_name, resolved_action, ["inband_parents_disabled"])
+        if tool_args is not None:
+            sec = cowrie.find_secret_path(tool_args, self.allow_secret_paths)
+            if sec is not None:
+                self._log_refusal("secret_path_blocked", tool_name, sec)
+                if self.mode == "enforce":
+                    with self._lock:
+                        self._stats["blocked"] += 1
+                    raise CowrieTaintBlockedError(tool_name, resolved_action, [sec], reason="ERR_SECRET_PATH_BLOCKED")
 
     def check_before_call(
         self,
         tool_name: str,
         *,
         action: Optional[str] = None,
+        tool_args: Any = None,
         declassify_tokens: Optional[Sequence[dict[str, Any]]] = None,
         now_unix: Optional[int] = None,
+        destination: Optional[str] = None,
+        session_id: Optional[str] = None,
     ) -> str:
-        """Verify causal taint policy before invoking `tool_name`.
-
-        In `mode="observe"`, logs/counts `would_block` and allows execution.
-        In `mode="enforce"`, invokes `on_taint_block(TaintBlockContext)` if configured (cryptographically
-        verifying any returned RFC 8032 Ed25519 tokens), otherwise raises `CowrieTaintBlockedError`.
-        """
+        """Verify secret-path rules and causal taint + Capability V2 policy before invoking `tool_name`."""
         resolved_action = action or self.classify_tool(tool_name)
+        self._check_secret_and_parents(tool_name, resolved_action, tool_args)
         if resolved_action == "read_only":
             return resolved_action
 
@@ -294,7 +415,12 @@ class CowrieToolGuard:
             return resolved_action
 
         now = int(time.time()) if now_unix is None else int(now_unix)
-        if self._verify_all_tokens(tainted_items, resolved_action, list(declassify_tokens or []), now):
+        args_hash = self._canonical_call_args_hash(tool_args)
+        tok_list = list(declassify_tokens or [])
+        if self._verify_all_tokens(
+            tainted_items, tool_name, resolved_action, args_hash, tok_list, now,
+            destination=destination, session_id=session_id,
+        ):
             return resolved_action
 
         if self.mode == "observe":
@@ -308,6 +434,9 @@ class CowrieToolGuard:
                 action=resolved_action,
                 tainted_cids=[c for c, _ in tainted_items],
                 now_unix=now,
+                args_hash_hex=args_hash.hex(),
+                destination=destination or self.destination,
+                session_id=session_id or self.session_id,
             )
             cb_res = self.on_taint_block(ctx)
             if inspect.isawaitable(cb_res):
@@ -315,12 +444,19 @@ class CowrieToolGuard:
                     "Async `on_taint_block` callback used inside sync tool call; use `async def` tool or sync callback"
                 )
             if isinstance(cb_res, (list, tuple)) and self._verify_all_tokens(
-                tainted_items, resolved_action, cb_res, now
+                tainted_items, tool_name, resolved_action, args_hash, cb_res, now,
+                destination=destination, session_id=session_id,
             ):
                 with self._lock:
                     self._stats["hitl_approved"] += 1
                 return resolved_action
 
+        saw_v1 = any(isinstance(t, dict) and t.get("version") != 2 for t in tok_list)
+        self._log_refusal(
+            "v1_downgrade_rejected" if saw_v1 else "tainted_execution_blocked",
+            tool_name,
+            tainted_items[0][0],
+        )
         with self._lock:
             self._stats["blocked"] += 1
         raise CowrieTaintBlockedError(tool_name, resolved_action, [c for c, _ in tainted_items])
@@ -330,11 +466,15 @@ class CowrieToolGuard:
         tool_name: str,
         *,
         action: Optional[str] = None,
+        tool_args: Any = None,
         declassify_tokens: Optional[Sequence[dict[str, Any]]] = None,
         now_unix: Optional[int] = None,
+        destination: Optional[str] = None,
+        session_id: Optional[str] = None,
     ) -> str:
         """Async counterpart to `check_before_call`, supporting `async def` `on_taint_block` HITL callbacks."""
         resolved_action = action or self.classify_tool(tool_name)
+        self._check_secret_and_parents(tool_name, resolved_action, tool_args)
         if resolved_action == "read_only":
             return resolved_action
 
@@ -344,7 +484,12 @@ class CowrieToolGuard:
             return resolved_action
 
         now = int(time.time()) if now_unix is None else int(now_unix)
-        if self._verify_all_tokens(tainted_items, resolved_action, list(declassify_tokens or []), now):
+        args_hash = self._canonical_call_args_hash(tool_args)
+        tok_list = list(declassify_tokens or [])
+        if self._verify_all_tokens(
+            tainted_items, tool_name, resolved_action, args_hash, tok_list, now,
+            destination=destination, session_id=session_id,
+        ):
             return resolved_action
 
         if self.mode == "observe":
@@ -358,17 +503,27 @@ class CowrieToolGuard:
                 action=resolved_action,
                 tainted_cids=[c for c, _ in tainted_items],
                 now_unix=now,
+                args_hash_hex=args_hash.hex(),
+                destination=destination or self.destination,
+                session_id=session_id or self.session_id,
             )
             cb_res = self.on_taint_block(ctx)
             if inspect.isawaitable(cb_res):
                 cb_res = await cb_res
             if isinstance(cb_res, (list, tuple)) and self._verify_all_tokens(
-                tainted_items, resolved_action, cb_res, now
+                tainted_items, tool_name, resolved_action, args_hash, cb_res, now,
+                destination=destination, session_id=session_id,
             ):
                 with self._lock:
                     self._stats["hitl_approved"] += 1
                 return resolved_action
 
+        saw_v1 = any(isinstance(t, dict) and t.get("version") != 2 for t in tok_list)
+        self._log_refusal(
+            "v1_downgrade_rejected" if saw_v1 else "tainted_execution_blocked",
+            tool_name,
+            tainted_items[0][0],
+        )
         with self._lock:
             self._stats["blocked"] += 1
         raise CowrieTaintBlockedError(tool_name, resolved_action, [c for c, _ in tainted_items])
@@ -482,6 +637,14 @@ class CowrieToolGuard:
                     cid=cid_bytes, cid_hex=cid_hex, frame=frame, authority=auth
                 )
 
+        meta_cowrie = {
+            "cid": cid_hex,
+            "handle": handle,
+            "authority": auth,
+            "tainted": tainted,
+            "virtualized": virtualized,
+            "raw_bytes": raw_bytes,
+        }
         return SealedToolOutput(
             tool_name=tool_name,
             frame=frame,
@@ -492,6 +655,7 @@ class CowrieToolGuard:
             virtualized=virtualized,
             raw_bytes=raw_bytes,
             rendered_text=rendered,
+            meta={"cowrie": meta_cowrie},
         )
 
     def cowrie_get(
@@ -539,11 +703,24 @@ class CowrieToolGuard:
         """Wrap any sync or async tool function with causal taint checks, virtualization, and R2-Compact projection."""
         tool_name = name or getattr(fn, "__name__", "tool")
 
+        def _extract_call_args(args: tuple[Any, ...], kwargs: dict[str, Any]) -> Any:
+            call_obj: dict[str, Any] = {}
+            if args:
+                call_obj["args"] = list(args)
+            for k, v in kwargs.items():
+                if not str(k).startswith("_cowrie_") or k == "_cowrie_parents":
+                    call_obj[str(k)] = v
+            return call_obj
+
         if inspect.iscoroutinefunction(fn):
             @functools.wraps(fn)
             async def _async_wrapped(*args: Any, **kwargs: Any) -> Any:
-                tokens = kwargs.pop("_cowrie_declassify", None)
-                await self.acheck_before_call(tool_name, action=action, declassify_tokens=tokens)
+                tokens = kwargs.pop("_cowrie_cap_v2", None)
+                if tokens is None:
+                    tokens = kwargs.pop("_cowrie_declassify", None)
+                call_args = _extract_call_args(args, kwargs)
+                kwargs.pop("_cowrie_parents", None)
+                await self.acheck_before_call(tool_name, action=action, tool_args=call_args, declassify_tokens=tokens)
                 raw = await fn(*args, **kwargs)
                 sealed = self.seal_output(tool_name, raw, untrusted=untrusted)
                 return sealed if return_sealed else sealed.rendered_text
@@ -552,8 +729,12 @@ class CowrieToolGuard:
 
         @functools.wraps(fn)
         def _sync_wrapped(*args: Any, **kwargs: Any) -> Any:
-            tokens = kwargs.pop("_cowrie_declassify", None)
-            self.check_before_call(tool_name, action=action, declassify_tokens=tokens)
+            tokens = kwargs.pop("_cowrie_cap_v2", None)
+            if tokens is None:
+                tokens = kwargs.pop("_cowrie_declassify", None)
+            call_args = _extract_call_args(args, kwargs)
+            kwargs.pop("_cowrie_parents", None)
+            self.check_before_call(tool_name, action=action, tool_args=call_args, declassify_tokens=tokens)
             raw = fn(*args, **kwargs)
             sealed = self.seal_output(tool_name, raw, untrusted=untrusted)
             return sealed if return_sealed else sealed.rendered_text

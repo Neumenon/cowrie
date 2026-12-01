@@ -1,6 +1,6 @@
 {
   "suite": "cowrie_v1_2_formal_lean4_verification",
-  "date": "2026-11-28",
+  "date": "2026-12-01",
   "toolchain": "Lean (version 4.34.0, x86_64-unknown-linux-gnu, commit 293d5d0c0c3f3dded4688b3ccd6a33939ac5102b, Release) (`lake clean && lake build --wfail` + `leanchecker --fresh` + `Lean.collectAxioms` + native oracle)",
   "file_hashes_sha256": {
     "lean-toolchain": "8733782dc070a99b312039cda424f601b80f3be6f6f512627da5ba25adc27632",
@@ -20,7 +20,7 @@
     "status": "PASS",
     "lean_version": "Lean (version 4.34.0, x86_64-unknown-linux-gnu, commit 293d5d0c0c3f3dded4688b3ccd6a33939ac5102b, Release)",
     "clean_rebuild": true,
-    "build_ms": 4548.14,
+    "build_ms": 6045.2,
     "warnings_as_errors": true,
     "external_dependencies": 0
   },
@@ -94,15 +94,15 @@
       "propext",
       "Quot.sound"
     ],
-    "axiom_audit_ms": 1680.8,
+    "axiom_audit_ms": 3572.79,
     "leanchecker_fresh_status": "PASS",
-    "leanchecker_fresh_ms": 31996.76,
+    "leanchecker_fresh_ms": 36295.71,
     "forbidden_constructs_found": 0
   },
   "stage3_planted_false_mutant_controls": {
     "controls_tested": 26,
     "controls_rejected": 26,
-    "elapsed_s": 26.33,
+    "elapsed_s": 29.45,
     "details": {
       "LM01_empty_args_fail_open": "REJECTED (proof typecheck failed)",
       "LM02_four_bracket_fence_bypass_F1": "REJECTED (proof typecheck failed)",
@@ -137,7 +137,7 @@
     "total_vectors": 2110,
     "true_three_way_vectors": 1544,
     "two_way_vectors": 566,
-    "lean_native_oracle_ms": 7.35,
+    "lean_native_oracle_ms": 5.91,
     "three_way_breakdown": {
       "propagate": 300,
       "header_meta_byte": 100,

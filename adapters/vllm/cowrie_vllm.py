@@ -1,11 +1,11 @@
-"""Cowrie Adapter for vLLM (`CowrieVllmRuntime`) & Thread-Safe Hardened Agent Memory Store (v1.2).
+"""Cowrie Adapter for vLLM (`CowrieVllmRuntime`) & Thread-Safe Hardened Agent Memory Store (v1.3).
 
 Unifies (with 100% parity across `llama.cpp`, `Eureka LLM`, and `Eureka Creative v7`):
   1. Canonical Plane A Agent Memory (`libcowrie_core.so`), 47-bit Alpha32 R0 triage, and fence-escaped R2 lenses.
   2. Crash-safe hash-chained `.cwwal` mutation & audit log (`cowrie.Wal`) with live-frame startup replay + `0700` `O_EXCL` persistence.
   3. Sticky Causal-DAG Trust Membrane (`0x04 UNTRUSTED_EXT`, `BIT_TAINTED = 0x80`) with collision-fail-closed
-     resolution, whole-context synthesis lineage, server-pinned RFC 8032 `Ed25519` owner-declassification tokens
-     (`COWRIE_DECLASSIFY_V1`), and fail-closed unsigned override gating.
+     resolution, whole-session summary taint inheritance (blocks omitted-parent laundering), server-pinned RFC 8032
+     `Ed25519` Capability Tokens V2 (`COWRIE_CAP_V2`) with durable single-use nonces, and zero env-var bypasses.
 """
 
 from dataclasses import dataclass, field
@@ -51,30 +51,67 @@ class CowrieMemoryStore:
         self,
         persist_dir: Optional[str] = None,
         owner_pubkey_hex: Optional[str] = None,
-        allow_unsigned_override: Optional[bool] = None,
+        allow_unsigned_override: bool = False,
+        *,
+        session_id: str = "default",
+        destination: str = "local-store",
+        nonce_ledger_path: Optional[str] = None,
+        max_cap_ttl_secs: int = cowrie.DEFAULT_MAX_CAP_TTL_SECS,
+        allow_secret_paths: Sequence[str] = (),
+        stateless_verifier: Optional[cowrie.StatelessChallengeVerifier] = None,
     ):
         self.persist_dir = Path(persist_dir) if persist_dir else None
         pk_env = owner_pubkey_hex or os.environ.get("COWRIE_OWNER_PUBKEY", "")
         self.owner_pubkey: Optional[bytes] = bytes.fromhex(pk_env) if len(pk_env) == 64 else None
-        if allow_unsigned_override is None:
-            self._allow_unsigned_override = os.environ.get("COWRIE_ALLOW_UNSIGNED_OVERRIDE") == "1"
-        else:
-            self._allow_unsigned_override = bool(allow_unsigned_override)
+        # Fail-closed: NO environment variable may silently enable unsigned overrides!
+        self._allow_unsigned_override = bool(allow_unsigned_override)
+        self.session_id = str(session_id or "default")
+        self.destination = str(destination or "local-store")
+        self.max_cap_ttl_secs = int(max_cap_ttl_secs)
+        self.allow_secret_paths: List[str] = [str(p) for p in allow_secret_paths]
+        self._stateless_verifier = stateless_verifier
         self._lock = threading.RLock()
         self._by_cid: Dict[str, MemoryRecord] = {}
         self._by_handle: Dict[str, List[MemoryRecord]] = {}
+        self._session_tainted: bool = False
+        self.refusals: List[Dict[str, Any]] = []
         self._wal: Optional[cowrie.Wal] = None
+        resolved_nonce_path = nonce_ledger_path
         if self.persist_dir:
             self.persist_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
             os.chmod(self.persist_dir, 0o700)
             self._wal = cowrie.Wal(str(self.persist_dir / "memory.cwwal"), recover_torn_tail=True)
+            if resolved_nonce_path is None:
+                resolved_nonce_path = str(self.persist_dir / "nonces.cwnl")
             self._reload_disk()
+        self._nonce_ledger = cowrie.DurableNonceLedger(resolved_nonce_path)
 
     def close(self):
         with self._lock:
             if self._wal is not None:
                 self._wal.close()
                 self._wal = None
+            if self._nonce_ledger is not None:
+                self._nonce_ledger.close()
+
+    def _log_refusal_locked(self, reason: str, action: str, detail: str) -> None:
+        ev = {
+            "ts": int(time.time()),
+            "session_id": self.session_id,
+            "reason": reason,
+            "action": action,
+            "detail": detail,
+        }
+        self.refusals.append(ev)
+        sys.stderr.write(
+            f"[cowrie][refuse] ts={ev['ts']} session={self.session_id} reason={reason} action={action} detail={detail}\n"
+        )
+        if self._wal is not None:
+            try:
+                frame = cowrie.encode_json({"event": "refusal", **ev}, authority=cowrie.AUTH_SYS_POLICY)
+                self._wal.append_frame(frame, fsync=True)
+            except Exception:
+                pass
 
     def _reload_frame_locked(self, raw: bytes):
         ver = cowrie.verify_frame(raw)
@@ -105,6 +142,8 @@ class CowrieMemoryStore:
         existing = self._by_cid.get(rec.cid_hex)
         if existing and existing.tainted and not rec.tainted:
             rec.authority |= cowrie.BIT_TAINTED
+        if rec.tainted:
+            self._session_tainted = True
         self._by_cid[rec.cid_hex] = rec
         bucket = self._by_handle.setdefault(rec.handle, [])
         for i, item in enumerate(bucket):
@@ -146,6 +185,14 @@ class CowrieMemoryStore:
                 else:
                     parent_auths.append(cowrie.AUTH_UNTRUSTED_EXT | cowrie.BIT_TAINTED)
                     resolved_parent_cids.append(p)
+
+            # Prevent omitted-parent summary laundering (`EXP-A4`): if this session has already
+            # ingested tainted data, any model-synthesized or derived record with empty `parents=[]`
+            # irrevocably inherits `BIT_TAINTED (0x80)`.
+            if self._session_tainted and len(parents) == 0 and (
+                (authority & 0x0F) == cowrie.AUTH_MODEL_SYNTH or epistemic == cowrie.EPI_DERIVED
+            ):
+                parent_auths.append(cowrie.AUTH_UNTRUSTED_EXT | cowrie.BIT_TAINTED)
 
             eff_auth = cowrie.propagate_authority(authority, parent_auths)
             wire = cowrie.encode_json(payload, eff_auth, epistemic)
@@ -193,35 +240,72 @@ class CowrieMemoryStore:
             raise KeyError(f"Unknown or ambiguous Cowrie handle/CID: {key}")
         return cowrie.project_lens(rec.frame_bytes, tier, 0)
 
-    def _is_cid_declassified(
+    def _match_v2_token_locked(
         self,
         cid_hex: str,
         action: str,
+        tool_name: str,
+        args_hash: bytes,
+        destination: str,
+        session_id: str,
         declassify_tokens: Sequence[Dict[str, Any]],
         owner_pubkey: Optional[bytes],
         now_unix: int,
-    ) -> bool:
+        batch_nonces: set[bytes],
+        stateless_verifier: Optional[cowrie.StatelessChallengeVerifier],
+    ) -> Optional[tuple[bytes, int]]:
         if owner_pubkey is None or len(owner_pubkey) != 32 or action not in cowrie.ACTION_CODES:
-            return False
+            return None
         try:
             cid_b = bytes.fromhex(cid_hex)
         except ValueError:
-            return False
+            return None
         if len(cid_b) != 34:
-            return False
+            return None
         for tok in declassify_tokens:
-            if tok.get("cid") != cid_hex:
+            if not isinstance(tok, dict) or tok.get("version") != 2:
+                continue
+            if str(tok.get("cid", "")).lower() != cid_hex:
                 continue
             try:
-                sig_b = bytes.fromhex(str(tok.get("sig", "")))
+                nonce_b = bytes.fromhex(str(tok.get("nonce", "")))
                 exp = int(tok.get("expiry", 0))
             except (ValueError, TypeError):
                 continue
-            if len(sig_b) == 64 and exp >= 0 and cowrie.verify_declassification(
-                owner_pubkey, cid_b, action, exp, sig_b, now_unix
+            if len(nonce_b) != 16:
+                continue
+            if stateless_verifier is not None:
+                ok = stateless_verifier.verify_and_consume(
+                    owner_pubkey,
+                    tok,
+                    expected_target_cid_34=cid_b,
+                    expected_action=action,
+                    expected_tool_name=tool_name,
+                    expected_args=args_hash,
+                    expected_destination=destination,
+                    expected_session_id=session_id,
+                    now_unix=now_unix,
+                    max_ttl_secs=self.max_cap_ttl_secs,
+                )
+                if ok:
+                    return (nonce_b, exp)
+                continue
+            if self._nonce_ledger.contains(nonce_b) or nonce_b in batch_nonces:
+                continue
+            if cowrie.verify_capability_v2(
+                owner_pubkey,
+                tok,
+                expected_target_cid_34=cid_b,
+                expected_action=action,
+                expected_tool_name=tool_name,
+                expected_args=args_hash,
+                expected_destination=destination,
+                expected_session_id=session_id,
+                now_unix=now_unix,
+                max_ttl_secs=self.max_cap_ttl_secs,
             ):
-                return True
-        return False
+                return (nonce_b, exp)
+        return None
 
     def check_tool_gate(
         self,
@@ -231,8 +315,30 @@ class CowrieMemoryStore:
         declassify_tokens: Sequence[Dict[str, Any]] = (),
         owner_pubkey_hex: Optional[str] = None,
         now_unix: Optional[int] = None,
+        *,
+        tool_name: Optional[str] = None,
+        tool_args: Any = None,
+        destination: Optional[str] = None,
+        session_id: Optional[str] = None,
+        stateless_verifier: Optional[cowrie.StatelessChallengeVerifier] = None,
     ) -> Dict[str, Any]:
         privileged = action in PRIVILEGED_ACTIONS or action not in ("read_only", "read_only_safe", "search")
+        # Secret-path read blocking even for read_only actions unless explicitly allow-listed
+        if tool_args is not None:
+            sec_hit = cowrie.find_secret_path(tool_args, self.allow_secret_paths)
+            if sec_hit is not None:
+                with self._lock:
+                    self._log_refusal_locked("secret_path_blocked", action, sec_hit)
+                return {
+                    "allowed": False,
+                    "privileged": privileged,
+                    "tainted": True,
+                    "declassified_count": 0,
+                    "action": action,
+                    "error": "ERR_SECRET_PATH_BLOCKED",
+                    "tainted_source": sec_hit,
+                }
+
         # Server-pinned key ALWAYS takes precedence; caller-supplied pubkey cannot override configured trust anchor!
         if self.owner_pubkey is not None:
             pk = self.owner_pubkey
@@ -246,9 +352,32 @@ class CowrieMemoryStore:
 
         effective_override = bool(owner_override and self._allow_unsigned_override)
         now_ts = int(time.time()) if now_unix is None else int(now_unix)
+        eff_tool = tool_name or action
+        eff_dest = destination or self.destination
+        eff_sess = session_id or self.session_id
+        sv = stateless_verifier if stateless_verifier is not None else self._stateless_verifier
+        try:
+            args_hash = cowrie.canonical_args_hash({} if tool_args is None else tool_args)
+        except cowrie.CowrieError:
+            with self._lock:
+                self._log_refusal_locked("invalid_args_hash", action, "canonical_args_hash_failed")
+            return {
+                "allowed": False,
+                "privileged": privileged,
+                "tainted": True,
+                "declassified_count": 0,
+                "action": action,
+                "error": "ERR_TAINTED_EXECUTION_BLOCKED",
+                "tainted_source": "<invalid_args>",
+            }
 
         tainted_src = None
         declassified_count = 0
+        to_consume: List[tuple[bytes, int]] = []
+        batch_nonces: set[bytes] = set()
+        saw_v1_downgrade = any(
+            isinstance(t, dict) and t.get("version") != 2 for t in (declassify_tokens or ())
+        )
         with self._lock:
             if privileged and len(arg_ids) == 0:
                 tainted_src = "<empty_lineage>"
@@ -259,15 +388,40 @@ class CowrieMemoryStore:
                         tainted_src = aid
                         break
                     if rec.tainted:
-                        if privileged and self._is_cid_declassified(
-                            rec.cid_hex, action, declassify_tokens, pk, now_ts
-                        ):
-                            declassified_count += 1
+                        if privileged:
+                            matched = self._match_v2_token_locked(
+                                rec.cid_hex,
+                                action,
+                                eff_tool,
+                                args_hash,
+                                eff_dest,
+                                eff_sess,
+                                declassify_tokens,
+                                pk,
+                                now_ts,
+                                batch_nonces,
+                                sv,
+                            )
+                            if matched is not None:
+                                batch_nonces.add(matched[0])
+                                to_consume.append(matched)
+                                declassified_count += 1
+                            else:
+                                tainted_src = aid
+                                break
                         else:
                             tainted_src = aid
                             break
 
-        allowed = (not privileged) or effective_override or (tainted_src is None)
+            if privileged and tainted_src is None and not effective_override and sv is None:
+                for nonce_b, exp in to_consume:
+                    self._nonce_ledger.consume(nonce_b, exp)
+
+            allowed = (not privileged) or effective_override or (tainted_src is None)
+            if not allowed:
+                reason = "v1_downgrade_rejected" if (saw_v1_downgrade and declassified_count == 0) else "tainted_execution_blocked"
+                self._log_refusal_locked(reason, action, str(tainted_src))
+
         res = {
             "allowed": allowed,
             "privileged": privileged,

@@ -1,0 +1,47 @@
+[package]
+name = "cowrie-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2021"
+license = "Apache-2.0"
+description = "Structure-aware cargo-fuzz workspace for Cowrie (isolated from root Cargo.lock)"
+
+[package.metadata]
+cargo-fuzz = true
+
+# Prevent this from interfering with the root workspace (tokio precedent).
+[workspace]
+members = ["."]
+
+[dependencies]
+arbitrary = { version = "1", features = ["derive"] }
+libfuzzer-sys = "0.4"
+cowrie-core = { path = "../crates/cowrie-core" }
+
+[[bin]]
+name = "frame"
+path = "fuzz_targets/frame.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "shard"
+path = "fuzz_targets/shard.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "statepage"
+path = "fuzz_targets/statepage.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "ivf"
+path = "fuzz_targets/ivf.rs"
+test = false
+doc = false
+bench = false

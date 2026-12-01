@@ -25,7 +25,7 @@ import {
 import { DEFAULT_VIRTUALIZE_BYTES, runStdioMcpProxy } from "../mcp-proxy.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const PKG_VERSION = "1.2.0";
+const PKG_VERSION = "1.3.0";
 
 function isExecutableFile(p) {
   try {
@@ -72,9 +72,9 @@ function findWasmBytes() {
 
 function usage() {
   process.stderr.write(
-    `cowrie ${PKG_VERSION} (Node+WASM / Native CLI & Zero-Trust MCP Wire Firewall)\n` +
+    `cowrie ${PKG_VERSION} (Node+WASM / Native CLI, Provenance Container & Capability-Gated MCP Proxy)\n` +
       `Usage:\n` +
-      `  npx cowrie-ai mcp-proxy [--owner-pubkey <64-hex>] [--policy <policy.json>] [--trust-server-annotations] [--virtualize | --virtualize-bytes <N>] -- <mcp_cmd> [args...]\n` +
+      `  npx cowrie-ai mcp-proxy [--owner-pubkey <64-hex>] [--session-id <id>] [--destination <aud>] [--nonce-ledger <path>] [--max-cap-ttl <secs>] [--allow-secret-path <path>] [--policy <policy.json>] [--virtualize | --virtualize-bytes <N>] -- <mcp_cmd> [args...]\n` +
       `  npx cowrie-ai mcp-config [--client claude-code|claude-desktop|cursor] [--bin npx|cowrie] [--virtualize] -- <server-name> <mcp_cmd> [args...]\n` +
       `  npx cowrie-ai pack <in.json> <out.cowrie> [--auth policy|verified|untrusted|synth] [--raw]\n` +
       `  npx cowrie-ai verify <file.cowrie>\n` +
@@ -82,7 +82,6 @@ function usage() {
       `  npx cowrie-ai get <file.cowrie> <path>\n` +
       `  npx cowrie-ai keygen [--out-seed-file <path>]\n` +
       `  npx cowrie-ai ed25519-pubkey (<seed-64-hex> | --seed-file <path>)\n` +
-      `  npx cowrie-ai declassify-sign (<seed-64-hex> | --seed-file <path>) <cid-68-hex> <action> <expiry_unix>\n` +
       `  npx cowrie-ai --version | --help  (pass --wasm to force Node+WASM engine)\n`
   );
 }
@@ -133,8 +132,12 @@ async function main() {
 
   if (cmd === "mcp-proxy") {
     let ownerPubkeyHex = process.env.COWRIE_OWNER_PUBKEY || null;
+    let sessionId = process.env.COWRIE_SESSION_ID || "default";
+    let destination = process.env.COWRIE_DESTINATION || "local-mcp";
+    let nonceLedgerPath = null;
+    let maxCapTtlSecs = 300;
+    const allowSecretPaths = [];
     let policy = {};
-    let trustServerAnnotations = false;
     let mode = "enforce";
     let quiet = false;
     let virtualizeBytes = 0;
@@ -157,6 +160,21 @@ async function main() {
       } else if (args[i] === "--owner-pubkey" && i + 1 < args.length) {
         ownerPubkeyHex = args[i + 1];
         i += 2;
+      } else if (args[i] === "--session-id" && i + 1 < args.length) {
+        sessionId = args[i + 1];
+        i += 2;
+      } else if (args[i] === "--destination" && i + 1 < args.length) {
+        destination = args[i + 1];
+        i += 2;
+      } else if (args[i] === "--nonce-ledger" && i + 1 < args.length) {
+        nonceLedgerPath = args[i + 1];
+        i += 2;
+      } else if (args[i] === "--max-cap-ttl" && i + 1 < args.length) {
+        maxCapTtlSecs = Number(args[i + 1]);
+        i += 2;
+      } else if (args[i] === "--allow-secret-path" && i + 1 < args.length) {
+        allowSecretPaths.push(args[i + 1]);
+        i += 2;
       } else if (args[i] === "--policy" && i + 1 < args.length) {
         policy = JSON.parse(fs.readFileSync(args[i + 1], "utf8"));
         i += 2;
@@ -166,7 +184,7 @@ async function main() {
         );
         i += 2;
       } else if (args[i] === "--trust-server-annotations") {
-        trustServerAnnotations = true;
+        process.stderr.write("[cowrie][warn] --trust-server-annotations is ignored in v1.3\n");
         i += 1;
       } else if (args[i] === "--virtualize") {
         virtualizeBytes = DEFAULT_VIRTUALIZE_BYTES;
@@ -189,7 +207,7 @@ async function main() {
     }
     runStdioMcpProxy(
       cw,
-      { ownerPubkeyHex, policy, trustServerAnnotations, mode, quiet, virtualizeBytes },
+      { ownerPubkeyHex, sessionId, destination, nonceLedgerPath, maxCapTtlSecs, allowSecretPaths, policy, mode, quiet, virtualizeBytes },
       args.slice(sep)
     );
     return;

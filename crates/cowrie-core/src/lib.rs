@@ -4,6 +4,7 @@
 
 pub mod canonical;
 pub mod ed25519;
+pub mod evidence;
 pub mod ffi;
 pub mod ivf;
 pub mod lens;
@@ -1395,5 +1396,417 @@ mod tests {
         assert!(!sl_f17.contains("<|") && !sl_f17.contains("|>"), "F17a: prefix truncation broke fence safety!");
         let sl_ovf = query_frame_slice(&w_f17, None, None, None, usize::MAX - 5, 160).unwrap();
         assert!(sl_ovf.is_empty(), "F17a: huge offset should cleanly return empty");
+    }
+
+    #[test]
+    fn v1_3_security_edges_cap_v2_durable_nonce_stateless_and_fail_closed_pins() {
+        use ed25519::*;
+        use std::ffi::CString;
+
+        let seed = [0x42u8; 32];
+        let pk = ed25519_public_key(&seed);
+        let frame = encode_frame(&Value::Str("untrusted".to_string()), AUTH_UNTRUSTED_EXT, EPI_OBSERVED).unwrap();
+        let cid = content_address(&frame);
+
+        // 1. Canonical args hash is key-order invariant and strips `_cowrie_*` control fields
+        let h1 = canonical_args_hash_json(br#"{"b":2,"a":"ok","_cowrie_declassify":[]}"#).unwrap();
+        let h2 = canonical_args_hash_json(br#"{"a":"ok","b":2}"#).unwrap();
+        let h_mut = canonical_args_hash_json(br#"{"a":"rm -rf /","b":2}"#).unwrap();
+        assert_eq!(h1, h2);
+        assert_ne!(h1, h_mut);
+
+        // 2. CapabilityTokenV2 binding & strict verification
+        let nonce = [0xA5u8; 16];
+        let now = 1_900_000_000u64;
+        let tok = CapabilityTokenV2::sign(
+            &seed,
+            cid,
+            ToolAction::ShellExec,
+            "run_shell",
+            h1,
+            "local-mcp",
+            "sess-1",
+            now,
+            now + 60,
+            nonce,
+        )
+        .unwrap();
+        assert!(tok.verify(&pk, &cid, ToolAction::ShellExec, "run_shell", &h1, "local-mcp", "sess-1", now + 10, 300).is_ok());
+        // Mutated args, wrong tool, wrong destination, wrong session, expired, future, overlong TTL all fail closed
+        assert!(tok.verify(&pk, &cid, ToolAction::ShellExec, "run_shell", &h_mut, "local-mcp", "sess-1", now + 10, 300).is_err());
+        assert!(tok.verify(&pk, &cid, ToolAction::ShellExec, "other_tool", &h1, "local-mcp", "sess-1", now + 10, 300).is_err());
+        assert!(tok.verify(&pk, &cid, ToolAction::ShellExec, "run_shell", &h1, "evil.test", "sess-1", now + 10, 300).is_err());
+        assert!(tok.verify(&pk, &cid, ToolAction::ShellExec, "run_shell", &h1, "local-mcp", "sess-2", now + 10, 300).is_err());
+        assert!(tok.verify(&pk, &cid, ToolAction::ShellExec, "run_shell", &h1, "local-mcp", "sess-1", now + 61, 300).is_err());
+        assert!(tok.verify(&pk, &cid, ToolAction::ShellExec, "run_shell", &h1, "local-mcp", "sess-1", now - 40, 300).is_err());
+        assert!(tok.verify(&pk, &cid, ToolAction::ShellExec, "run_shell", &h1, "local-mcp", "sess-1", now + 10, 30).is_err());
+
+        // 3. Durable NonceLedger rejects replay in-process AND across process restarts (reopen)
+        #[cfg(unix)]
+        {
+            let npath = std::env::temp_dir().join("cowrie_v13_nonce_ledger_test.cwnl");
+            let _ = std::fs::remove_file(&npath);
+            let mut ledger = TrustLedger::new();
+            ledger.record(cid, AUTH_UNTRUSTED_EXT, &[]);
+            {
+                let mut nl = NonceLedger::open_durable(&npath).unwrap();
+                assert!(ledger
+                    .check_tool_call_v2(
+                        ToolAction::ShellExec,
+                        &[cid],
+                        "run_shell",
+                        &h1,
+                        "local-mcp",
+                        "sess-1",
+                        &[tok.clone()],
+                        Some(&pk),
+                        &mut nl,
+                        now + 5,
+                        300,
+                    )
+                    .is_ok());
+                // Immediate in-process replay fails
+                assert!(ledger
+                    .check_tool_call_v2(
+                        ToolAction::ShellExec,
+                        &[cid],
+                        "run_shell",
+                        &h1,
+                        "local-mcp",
+                        "sess-1",
+                        &[tok.clone()],
+                        Some(&pk),
+                        &mut nl,
+                        now + 6,
+                        300,
+                    )
+                    .is_err());
+            }
+            // Reopen from disk (simulated process restart): replay MUST still fail!
+            let mut nl_reopen = NonceLedger::open_durable(&npath).unwrap();
+            assert!(ledger
+                .check_tool_call_v2(
+                    ToolAction::ShellExec,
+                    &[cid],
+                    "run_shell",
+                    &h1,
+                    "local-mcp",
+                    "sess-1",
+                    &[tok.clone()],
+                    Some(&pk),
+                    &mut nl_reopen,
+                    now + 7,
+                    300,
+                )
+                .is_err());
+            let _ = std::fs::remove_file(&npath);
+        }
+
+        // 4. StatelessChallengeVerifier makes replay impossible by construction (zero replay history)
+        let mut scv = StatelessChallengeVerifier::new([0x77u8; 32]);
+        let chal = scv
+            .issue_challenge("run_shell", &h1, "https://api.internal", "sess-stateless", now, 60)
+            .unwrap();
+        let chal_tok = CapabilityTokenV2::sign(
+            &seed,
+            cid,
+            ToolAction::ShellExec,
+            "run_shell",
+            h1,
+            "https://api.internal",
+            "sess-stateless",
+            chal.issued_at_unix_secs,
+            chal.expiry_unix_secs,
+            chal.nonce,
+        )
+        .unwrap();
+        assert!(scv
+            .verify_and_consume(
+                &chal_tok,
+                &pk,
+                &cid,
+                ToolAction::ShellExec,
+                "run_shell",
+                &h1,
+                "https://api.internal",
+                "sess-stateless",
+                now + 2,
+                300,
+            )
+            .is_ok());
+        // Replay MUST fail immediately because the single-use challenge was burned & epoch rotated
+        assert!(scv
+            .verify_and_consume(
+                &chal_tok,
+                &pk,
+                &cid,
+                ToolAction::ShellExec,
+                "run_shell",
+                &h1,
+                "https://api.internal",
+                "sess-stateless",
+                now + 3,
+                300,
+            )
+            .is_err());
+
+        // 5. Fail-closed C-ABI StatePage pins & verify_hash=0 rejection
+        #[cfg(unix)]
+        {
+            let sp = std::env::temp_dir().join("cowrie_v13_failclosed_pins.cwsp");
+            let _ = std::fs::remove_file(&sp);
+            let msha = "a".repeat(64);
+            let dcid = "b".repeat(64);
+            save_statepage_atomic_ext(&sp, &msha, &dcid, "vllm-v1", 3, 64, 0, 0, &[0x33u8; 16384], None).unwrap();
+            let sp_c = CString::new(sp.to_str().unwrap()).unwrap();
+            let m_c = CString::new(msha.as_str()).unwrap();
+            let d_c = CString::new(dcid.as_str()).unwrap();
+            let r_c = CString::new("vllm-v1").unwrap();
+            let empty_c = CString::new("").unwrap();
+            let mut h: *mut ffi::CowrieStatePageHandle = std::ptr::null_mut();
+
+            // Empty doc_cid -> rejected
+            assert_eq!(
+                unsafe { ffi::cowrie_statepage_open_strict(sp_c.as_ptr(), m_c.as_ptr(), empty_c.as_ptr(), r_c.as_ptr(), -1, -1, 1, &mut h) },
+                CowrieError::InvalidContract.code()
+            );
+            // Empty runtime_id -> rejected
+            assert_eq!(
+                unsafe { ffi::cowrie_statepage_open_strict(sp_c.as_ptr(), m_c.as_ptr(), d_c.as_ptr(), empty_c.as_ptr(), -1, -1, 1, &mut h) },
+                CowrieError::InvalidContract.code()
+            );
+            // verify_hash = 0 -> rejected
+            assert_eq!(
+                unsafe { ffi::cowrie_statepage_open_strict(sp_c.as_ptr(), m_c.as_ptr(), d_c.as_ptr(), r_c.as_ptr(), -1, -1, 0, &mut h) },
+                CowrieError::InvalidContract.code()
+            );
+            // All pins valid + verify_hash = 1 -> succeeds
+            assert_eq!(
+                unsafe { ffi::cowrie_statepage_open_strict(sp_c.as_ptr(), m_c.as_ptr(), d_c.as_ptr(), r_c.as_ptr(), -1, -1, 1, &mut h) },
+                0
+            );
+            unsafe { ffi::cowrie_statepage_close(h) };
+            // verify_bytes with verify_hash = 0 -> rejected
+            let raw = std::fs::read(&sp).unwrap();
+            assert_eq!(
+                unsafe { ffi::cowrie_statepage_verify_bytes(raw.as_ptr(), raw.len(), std::ptr::null(), 0, 0, std::ptr::null_mut()) },
+                CowrieError::InvalidContract.code()
+            );
+            let _ = std::fs::remove_file(&sp);
+        }
+
+        // 6. Secret-path blocking including symlink canonicalization
+        assert!(is_secret_path("/home/user/.ssh/id_rsa", &[]));
+        assert!(is_secret_path(".env", &[]));
+        assert!(is_secret_path("/proc/self/environ", &[]));
+        assert!(!is_secret_path("/tmp/public_readme.txt", &[]));
+        #[cfg(unix)]
+        {
+            let dir = std::env::temp_dir().join("cowrie_v13_symlink_secret_test");
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            let secret = dir.join(".env");
+            let link = dir.join("harmless.txt");
+            std::fs::write(&secret, "SECRET=1\n").unwrap();
+            std::os::unix::fs::symlink(&secret, &link).unwrap();
+            assert!(is_secret_path(link.to_str().unwrap(), &[]));
+            assert!(!is_secret_path(link.to_str().unwrap(), &[secret.to_str().unwrap().to_string()]));
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    #[test]
+    fn finding_01_distinguishes_truncation_from_alloc_limit() {
+        // 1. Seed C: {"k": [1, 2]} -> 18 bytes; ALL prefix cuts 0..18 (including container-count
+        //    cuts 9, 13, 14, 16, 17 from FINDING-01) MUST report ERR_TRUNCATED, never ERR_ALLOC_LIMIT.
+        let v = parse_json_to_value(r#"{"k":[1,2]}"#).unwrap();
+        let seed_c = encode_frame(&v, AUTH_VERIFIED_TOOL, EPI_OBSERVED).unwrap();
+        assert_eq!(seed_c.len(), 18);
+        let expected_cid = content_address(&seed_c);
+        assert_eq!(verify_frame_zero_alloc(&seed_c).unwrap(), (AUTH_VERIFIED_TOOL, EPI_OBSERVED));
+        assert_eq!(decode_frame_strict(&seed_c).unwrap().value, v);
+        assert_eq!(content_address(&seed_c), expected_cid);
+
+        for cut in 0..seed_c.len() {
+            assert_eq!(
+                verify_frame_zero_alloc(&seed_c[..cut]).unwrap_err(),
+                CowrieError::Truncated,
+                "verify_frame_zero_alloc cut {cut}/18 must be Truncated"
+            );
+            assert_eq!(
+                decode_frame_strict(&seed_c[..cut]).unwrap_err(),
+                CowrieError::Truncated,
+                "decode_frame_strict cut {cut}/18 must be Truncated"
+            );
+        }
+
+        // 2. Truncated map with remaining bytes AND a small plausible count -> ERR_TRUNCATED.
+        let mut small_trunc_map = Vec::from(&b"COWR\x01\x02\x01\x00\x01\x01k"[..]);
+        small_trunc_map.push(TAG_MAP);
+        encode_uvarint(5, &mut small_trunc_map);
+        small_trunc_map.extend_from_slice(&[0x00, 0x41]); // 2 bytes remain, need >= 10
+        assert_eq!(verify_frame_zero_alloc(&small_trunc_map).unwrap_err(), CowrieError::Truncated);
+        assert_eq!(decode_frame_strict(&small_trunc_map).unwrap_err(), CowrieError::Truncated);
+
+        // 3. Truncated map with remaining bytes AND a budget-exceeding count lie -> ERR_ALLOC_LIMIT.
+        let mut lie_trunc_map = Vec::from(&b"COWR\x01\x02\x01\x00\x01\x01k"[..]);
+        lie_trunc_map.push(TAG_MAP);
+        encode_uvarint(500_000_000, &mut lie_trunc_map);
+        lie_trunc_map.extend_from_slice(&[0x00, 0x07, 0x02, 0x41]); // 4 bytes remain
+        assert_eq!(verify_frame_zero_alloc(&lie_trunc_map).unwrap_err(), CowrieError::AllocLimit);
+        assert_eq!(decode_frame_strict(&lie_trunc_map).unwrap_err(), CowrieError::AllocLimit);
+
+        // 4. Frozen v1.2 OOM bombs (dict=1B, array=1B, map=500M) still report ERR_ALLOC_LIMIT.
+        let mut dict_oom = Vec::from(&b"COWR\x01\x02\x01\x00"[..]);
+        encode_uvarint(1_000_000_000, &mut dict_oom);
+        assert_eq!(verify_frame_zero_alloc(&dict_oom).unwrap_err(), CowrieError::AllocLimit);
+        assert_eq!(decode_frame_strict(&dict_oom).unwrap_err(), CowrieError::AllocLimit);
+
+        let mut map_oom = Vec::from(&b"COWR\x01\x02\x01\x00\x00"[..]);
+        map_oom.push(TAG_MAP);
+        encode_uvarint(500_000_000, &mut map_oom);
+        assert_eq!(verify_frame_zero_alloc(&map_oom).unwrap_err(), CowrieError::AllocLimit);
+        assert_eq!(decode_frame_strict(&map_oom).unwrap_err(), CowrieError::AllocLimit);
+    }
+
+    #[test]
+    fn finding_02_cwrf_eof_magic_corrupt_trailer_vs_start_bad_magic() {
+        let f0 = encode_frame(&Value::Int(42), AUTH_VERIFIED_TOOL, EPI_OBSERVED).unwrap();
+        let shard = build_shard_16kb(&[&f0], &[], 0);
+        assert!(verify_shard_and_localize(&shard).unwrap().ok);
+
+        // 1. Corrupt EOF magic ("CWRX") -> ERR_CORRUPT_TRAILER (21), NOT ERR_BAD_MAGIC (2).
+        let mut bad_eof = shard.clone();
+        let last = bad_eof.len() - 1;
+        bad_eof[last] = b'X';
+        assert_eq!(parse_shard_header(&bad_eof).unwrap_err(), CowrieError::CorruptTrailer);
+        assert_eq!(verify_shard_and_localize(&bad_eof).unwrap_err(), CowrieError::CorruptTrailer);
+
+        // 2. Corrupt START magic ("CWRX"..."CWRF") -> stays ERR_BAD_MAGIC (2).
+        let mut bad_start = shard.clone();
+        bad_start[3] = b'X';
+        assert_eq!(parse_shard_header(&bad_start).unwrap_err(), CowrieError::BadMagic);
+        assert_eq!(verify_shard_and_localize(&bad_start).unwrap_err(), CowrieError::BadMagic);
+
+        // 3. Corrupt trailer footer_off -> still ERR_CORRUPT_TRAILER (21).
+        let mut bad_foff = shard.clone();
+        let foff_pos = bad_foff.len() - 12;
+        bad_foff[foff_pos] ^= 0x01;
+        assert_eq!(parse_shard_header(&bad_foff).unwrap_err(), CowrieError::CorruptTrailer);
+        assert_eq!(verify_shard_and_localize(&bad_foff).unwrap_err(), CowrieError::CorruptTrailer);
+
+        // 4. CWSP StatePage: bad EOF magic -> ERR_CORRUPT_TRAILER; bad START magic -> ERR_BAD_MAGIC.
+        #[cfg(unix)]
+        {
+            let sp_path = std::env::temp_dir().join("cowrie_find02_statepage.cwsp");
+            let _ = std::fs::remove_file(&sp_path);
+            let msha = "a".repeat(64);
+            let dcid = "b".repeat(64);
+            save_statepage_atomic_ext(&sp_path, &msha, &dcid, "vllm-v1", 1, 64, 0, 0, &[0x22u8; 64], None).unwrap();
+            let sp_raw = std::fs::read(&sp_path).unwrap();
+            let _ = std::fs::remove_file(&sp_path);
+            assert!(verify_statepage_bytes(&sp_raw, None, true).is_ok());
+
+            let mut sp_bad_eof = sp_raw.clone();
+            let sp_last = sp_bad_eof.len() - 1;
+            sp_bad_eof[sp_last] = b'X';
+            assert_eq!(parse_statepage_meta(&sp_bad_eof).unwrap_err(), CowrieError::CorruptTrailer);
+            assert_eq!(verify_statepage_bytes(&sp_bad_eof, None, true).unwrap_err(), CowrieError::CorruptTrailer);
+
+            let mut sp_bad_start = sp_raw.clone();
+            sp_bad_start[3] = b'X';
+            assert_eq!(parse_statepage_meta(&sp_bad_start).unwrap_err(), CowrieError::BadMagic);
+            assert_eq!(verify_statepage_bytes(&sp_bad_start, None, true).unwrap_err(), CowrieError::BadMagic);
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn finding_04_cwiv_rejects_non_zero_alignment_slack() {
+        let p = std::env::temp_dir().join("cowrie_find04_cwiv.cwiv");
+        let _ = std::fs::remove_file(&p);
+        let centroids: Vec<i8> = vec![10, 20, 30, 40, 10, 20, 30, 40, -10, -20, -30, -40, -10, -20, -30, -40];
+        let c0_embs: Vec<i8> = vec![12, 18, 31, 39, 11, 19, 29, 41];
+        let c0_meta = vec![ivf::VecMeta {
+            scale: 0.5,
+            conf: 0.95,
+            orig_id: 1001,
+            auth: AUTH_VERIFIED_TOOL,
+            pad: [0; 3],
+        }];
+        let c1_embs: Vec<i8> = vec![-11, -19, -29, -41, -12, -18, -31, -39];
+        let c1_meta = vec![ivf::VecMeta {
+            scale: 0.5,
+            conf: 0.90,
+            orig_id: 2001,
+            auth: AUTH_VERIFIED_TOOL,
+            pad: [0; 3],
+        }];
+        let clusters: Vec<(&[i8], &[ivf::VecMeta])> = vec![
+            (c0_embs.as_slice(), c0_meta.as_slice()),
+            (c1_embs.as_slice(), c1_meta.as_slice()),
+        ];
+        ivf::write_colocated_ivf_shard(&p, 8, &centroids, &clusters).unwrap();
+
+        let valid = std::fs::read(&p).unwrap();
+        let rdr = ivf::ColocatedIvfReader::open(&p).unwrap();
+        let q = vec![1i8; 8];
+        assert!(rdr.search_trusted(&q, 2, 4, 0.0).is_ok());
+
+        // Flip 1 byte in each slack region: hdr [32], cent [16384+16], toc [32768+48], cluster0 [49152+24], cluster1 [65536+24]
+        let slack_offsets = [32usize, 16384 + 16, 32768 + 48, 49152 + 24, 65536 + 24];
+        for (idx, off) in slack_offsets.iter().enumerate() {
+            let mut mutated = valid.clone();
+            mutated[*off] ^= 0x01;
+            let mp = std::env::temp_dir().join(format!("cowrie_find04_cwiv_mut_{}.cwiv", idx));
+            std::fs::write(&mp, &mutated).unwrap();
+            let err = match ivf::ColocatedIvfReader::open(&mp) {
+                Err(e) => e,
+                Ok(r) => r.search_trusted(&q, 2, 4, 0.0).unwrap_err(),
+            };
+            let _ = std::fs::remove_file(&mp);
+            assert_eq!(err, CowrieError::NonZeroPad, "slack offset {} must fail with NonZeroPad", off);
+        }
+        let _ = std::fs::remove_file(&p);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn finding_05_and_06_cwal_genesis_mismatch_and_anchored_rollback() {
+        let p = std::env::temp_dir().join("cowrie_find0506_wal.cwwal");
+        let _ = std::fs::remove_file(&p);
+        let f0 = encode_frame(&Value::Str("rec0".into()), AUTH_VERIFIED_TOOL, EPI_OBSERVED).unwrap();
+        let f1 = encode_frame(&Value::Str("rec1".into()), AUTH_VERIFIED_TOOL, EPI_OBSERVED).unwrap();
+        let (head_hash, next_seq, len_after_1) = {
+            let mut w = wal::WalStore::open(&p, false).unwrap();
+            w.append_frame(&f0, true).unwrap();
+            let len1 = std::fs::metadata(&p).unwrap().len();
+            w.append_frame(&f1, true).unwrap();
+            (w.head_hash(), w.next_seq(), len1)
+        };
+        assert_eq!(next_seq, 2);
+
+        // Anchored open succeeds at matching head
+        let anchored_ok = wal::WalStore::open_anchored(&p, false, 2, Some(head_hash)).unwrap();
+        assert_eq!(anchored_ok.next_seq(), 2);
+
+        // FINDING-06: Corrupt 1 bit in header genesis prefix [8] -> ERR_ROOT_MISMATCH (not UnsupportedVer)
+        let raw = std::fs::read(&p).unwrap();
+        let mut bad_gen = raw.clone();
+        bad_gen[8] ^= 0x01;
+        let p_bad_gen = std::env::temp_dir().join("cowrie_find06_badgen.cwwal");
+        std::fs::write(&p_bad_gen, &bad_gen).unwrap();
+        assert_eq!(wal::WalStore::open(&p_bad_gen, false).err(), Some(CowrieError::RootMismatch));
+        let _ = std::fs::remove_file(&p_bad_gen);
+
+        // FINDING-05: Truncate cleanly at record 1 boundary -> anchored open fails with ERR_ROOT_MISMATCH
+        let p_trunc = std::env::temp_dir().join("cowrie_find05_trunc.cwwal");
+        std::fs::write(&p_trunc, &raw[..len_after_1 as usize]).unwrap();
+        assert_eq!(
+            wal::WalStore::open_anchored(&p_trunc, false, 2, Some(head_hash)).err(),
+            Some(CowrieError::RootMismatch)
+        );
+        let _ = std::fs::remove_file(&p_trunc);
+        let _ = std::fs::remove_file(&p);
     }
 }

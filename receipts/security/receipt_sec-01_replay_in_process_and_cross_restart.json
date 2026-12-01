@@ -1,0 +1,26 @@
+{
+  "attack_class": "SEC-01_replay_in_process_and_cross_restart",
+  "attempts": 20,
+  "refused": 20,
+  "passed": true,
+  "details": [
+    {
+      "host": "rust_mcp_proxy",
+      "in_process_replays": 8,
+      "cross_restart_replays": 8
+    },
+    {
+      "host": "python_memory_store",
+      "in_process_replays": 1,
+      "cross_restart_replays": 1
+    },
+    {
+      "host": "wasm_cloudflare_do",
+      "firstOk": true,
+      "inProcRefused": true,
+      "afterEvictRefused": true
+    }
+  ],
+  "timestamp_utc": "2026-12-01T00:37:42Z",
+  "verdict": "PASS_ALL_REFUSED"
+}

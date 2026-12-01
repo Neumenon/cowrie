@@ -6,9 +6,9 @@
 #[cfg(not(target_arch = "wasm32"))]
 use std::cell::Cell;
 #[cfg(not(target_arch = "wasm32"))]
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU32, AtomicUsize, Ordering};
 #[cfg(not(target_arch = "wasm32"))]
-use std::sync::{Arc, Condvar, Mutex, OnceLock};
+use std::sync::{Arc, Condvar, Mutex};
 
 use crate::canonical::encode_uvarint;
 
@@ -642,48 +642,110 @@ struct WorkerPool {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-static POOL_INNER: OnceLock<WorkerPool> = OnceLock::new();
+const MAX_FORK_CHILD_WORKERS: usize = 8;
+
+#[cfg(not(target_arch = "wasm32"))]
+static POOL_PTR: AtomicPtr<WorkerPool> = AtomicPtr::new(std::ptr::null_mut());
+#[cfg(not(target_arch = "wasm32"))]
+static POOL_PID: AtomicU32 = AtomicU32::new(0);
+#[cfg(not(target_arch = "wasm32"))]
+static POOL_INIT_OWNER_PID: AtomicU32 = AtomicU32::new(0);
+
+#[cfg(not(target_arch = "wasm32"))]
+fn fork_pool_reinit_enabled() -> bool {
+    let check = |k: &str| match std::env::var(k) {
+        Ok(v) => matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on"),
+        Err(_) => false,
+    };
+    check("COWRIE_FORK_POOL_REINIT") || check("COWRIE_FAST_WRITE_PATH")
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn spawn_worker_pool(cur_pid: u32, is_fork_child: bool) -> &'static WorkerPool {
+    let cap = if is_fork_child { MAX_FORK_CHILD_WORKERS } else { MAX_POOL_WORKERS };
+    let want_workers = std::thread::available_parallelism()
+        .map(|p| p.get())
+        .unwrap_or(4)
+        .clamp(1, cap);
+    let pool_box = Box::new(WorkerPool {
+        queue: Mutex::new(Vec::with_capacity(64)),
+        cv: Condvar::new(),
+        n_workers: AtomicUsize::new(0),
+        creator_pid: cur_pid,
+    });
+    let pool_ref: &'static WorkerPool = Box::leak(pool_box);
+    let mut spawned = 0usize;
+    for tid in 0..want_workers {
+        let res = std::thread::Builder::new()
+            .name(format!("cowrie-w{}", tid))
+            .spawn(move || {
+                IN_PARALLEL_FOR.with(|c| c.set(true));
+                loop {
+                    let job = {
+                        let mut q = pool_ref.queue.lock().unwrap();
+                        while q.is_empty() {
+                            q = pool_ref.cv.wait(q).unwrap();
+                        }
+                        q.pop().unwrap()
+                    };
+                    job.drain();
+                    job.worker_finish();
+                    drop(job);
+                }
+            });
+        if res.is_ok() {
+            spawned += 1;
+        }
+    }
+    pool_ref.n_workers.store(spawned, Ordering::Release);
+    pool_ref
+}
 
 #[cfg(not(target_arch = "wasm32"))]
 fn global_pool() -> &'static WorkerPool {
-    static POOL: OnceLock<&'static WorkerPool> = OnceLock::new();
-    *POOL.get_or_init(|| {
-        let want_workers = std::thread::available_parallelism()
-            .map(|p| p.get())
-            .unwrap_or(4)
-            .clamp(1, MAX_POOL_WORKERS);
-        let pool_ref = POOL_INNER.get_or_init(|| WorkerPool {
-            queue: Mutex::new(Vec::with_capacity(64)),
-            cv: Condvar::new(),
-            n_workers: AtomicUsize::new(0),
-            creator_pid: std::process::id(),
-        });
-        let mut spawned = 0usize;
-        for tid in 0..want_workers {
-            let res = std::thread::Builder::new()
-                .name(format!("cowrie-w{}", tid))
-                .spawn(move || {
-                    IN_PARALLEL_FOR.with(|c| c.set(true));
-                    loop {
-                        let job = {
-                            let mut q = pool_ref.queue.lock().unwrap();
-                            while q.is_empty() {
-                                q = pool_ref.cv.wait(q).unwrap();
-                            }
-                            q.pop().unwrap()
-                        };
-                        job.drain();
-                        job.worker_finish();
-                        drop(job);
-                    }
-                });
-            if res.is_ok() {
-                spawned += 1;
+    let cur_pid = std::process::id();
+    let cached_pid = POOL_PID.load(Ordering::Acquire);
+    let ptr = POOL_PTR.load(Ordering::Acquire);
+    if !ptr.is_null() && cached_pid == cur_pid {
+        return unsafe { &*ptr };
+    }
+    // If already initialized in a parent process and post-fork re-init is gated OFF,
+    // return the stale parent pool so parallel_for takes its legacy inline fallback.
+    if !ptr.is_null() && cached_pid != 0 && cached_pid != cur_pid && !fork_pool_reinit_enabled() {
+        return unsafe { &*ptr };
+    }
+
+    // Deadlock-free PID-keyed init lock: if a parent thread held the lock across fork(),
+    // owner != cur_pid is stale in this child and can be atomically claimed.
+    loop {
+        let owner = POOL_INIT_OWNER_PID.load(Ordering::Acquire);
+        if owner == cur_pid {
+            std::thread::yield_now();
+            let p2 = POOL_PTR.load(Ordering::Acquire);
+            if !p2.is_null() && POOL_PID.load(Ordering::Acquire) == cur_pid {
+                return unsafe { &*p2 };
             }
+            continue;
         }
-        pool_ref.n_workers.store(spawned, Ordering::Release);
-        pool_ref
-    })
+        if POOL_INIT_OWNER_PID
+            .compare_exchange(owner, cur_pid, Ordering::AcqRel, Ordering::Acquire)
+            .is_ok()
+        {
+            // Double-check after acquiring ownership.
+            let p2 = POOL_PTR.load(Ordering::Acquire);
+            let pid2 = POOL_PID.load(Ordering::Acquire);
+            if !p2.is_null() && pid2 == cur_pid {
+                POOL_INIT_OWNER_PID.store(0, Ordering::Release);
+                return unsafe { &*p2 };
+            }
+            let is_fork_child = !p2.is_null() && pid2 != 0 && pid2 != cur_pid;
+            let pool_ref = spawn_worker_pool(cur_pid, is_fork_child);
+            POOL_PTR.store(pool_ref as *const WorkerPool as *mut WorkerPool, Ordering::Release);
+            POOL_PID.store(cur_pid, Ordering::Release);
+            POOL_INIT_OWNER_PID.store(0, Ordering::Release);
+            return pool_ref;
+        }
+    }
 }
 
 /// Execute `0..count` across the bounded persistent worker pool + calling thread (or sequentially on `wasm32`,

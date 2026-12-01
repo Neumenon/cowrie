@@ -105,8 +105,10 @@ class CowrieWorkflowTrustGate:
             },
             "optional": {
                 "owner_pubkey_hex": ("STRING", {"default": ""}),
-                "declassify_sig_hex": ("STRING", {"default": ""}),
-                "expiry_unix": ("INT", {"default": 0, "min": 0, "max": 2**63 - 1}),
+                "cap_v2_json": ("STRING", {"default": ""}),
+                "tool_name": ("STRING", {"default": "comfyui_node"}),
+                "destination": ("STRING", {"default": "local-comfyui"}),
+                "session_id": ("STRING", {"default": "default"}),
             },
         }
 
@@ -115,14 +117,19 @@ class CowrieWorkflowTrustGate:
     FUNCTION = "check_gate"
     CATEGORY = "Cowrie/Security"
 
+    def __init__(self) -> None:
+        self._nonce_ledger = cowrie.DurableNonceLedger(None)
+
     def check_gate(
         self,
         payload_json: str,
         source_trust: str,
         action: str,
         owner_pubkey_hex: str = "",
-        declassify_sig_hex: str = "",
-        expiry_unix: int = 0,
+        cap_v2_json: str = "",
+        tool_name: str = "comfyui_node",
+        destination: str = "local-comfyui",
+        session_id: str = "default",
     ) -> tuple[bool, str, str]:
         auth_map = {
             "sys_policy": cowrie.AUTH_SYS_POLICY,
@@ -139,18 +146,31 @@ class CowrieWorkflowTrustGate:
             return (True, cid_hex, "ALLOWED_CLEAN")
 
         pk_hex = owner_pubkey_hex.strip() or os.environ.get("COWRIE_OWNER_PUBKEY", "").strip()
-        sig_hex = declassify_sig_hex.strip()
-        if len(pk_hex) == 64 and len(sig_hex) == 128 and expiry_unix > 0:
-            ok = cowrie.verify_declassification(
-                bytes.fromhex(pk_hex),
-                cid_bytes,
-                action,
-                int(expiry_unix),
-                bytes.fromhex(sig_hex),
-                int(time.time()),
-            )
-            if ok:
-                return (True, cid_hex, "ALLOWED_ED25519_DECLASSIFIED")
+        if len(pk_hex) == 64 and cap_v2_json.strip():
+            try:
+                tok = json.loads(cap_v2_json)
+                nonce_b = bytes.fromhex(str(tok.get("nonce", "")))
+                if (
+                    isinstance(tok, dict)
+                    and tok.get("version") == 2
+                    and len(nonce_b) == 16
+                    and not self._nonce_ledger.contains(nonce_b)
+                    and cowrie.verify_capability_v2(
+                        bytes.fromhex(pk_hex),
+                        tok,
+                        expected_target_cid_34=cid_bytes,
+                        expected_action=action,
+                        expected_tool_name=tool_name,
+                        expected_args=payload_json,
+                        expected_destination=destination,
+                        expected_session_id=session_id,
+                        now_unix=int(time.time()),
+                    )
+                ):
+                    self._nonce_ledger.consume(nonce_b, int(tok["expiry"]))
+                    return (True, cid_hex, "ALLOWED_CAP_V2")
+            except (ValueError, KeyError, TypeError, cowrie.CowrieError):
+                pass
 
         return (False, cid_hex, "ERR_TAINTED_EXECUTION_BLOCKED")
 

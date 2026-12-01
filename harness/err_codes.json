@@ -1,0 +1,205 @@
+{
+  "abi_version": "1.3.0",
+  "source": "crates/cowrie-core/src/lib.rs",
+  "ok_code": 0,
+  "codes": [
+    {
+      "variant": "Truncated",
+      "name": "ERR_TRUNCATED",
+      "code": 1,
+      "meaning": "Input ended before the expected header, varint, field, or container length."
+    },
+    {
+      "variant": "BadMagic",
+      "name": "ERR_BAD_MAGIC",
+      "code": 2,
+      "meaning": "Frame or container magic bytes do not match expected COWR, CWRF, CWSP, CWIV, CWZM, or CWAL signature."
+    },
+    {
+      "variant": "UnsupportedVer",
+      "name": "ERR_UNSUPPORTED_VER",
+      "code": 3,
+      "meaning": "Wire format version byte is unsupported by this decoder."
+    },
+    {
+      "variant": "NonCanonicalFlags",
+      "name": "ERR_NON_CANONICAL_FLAGS",
+      "code": 4,
+      "meaning": "Header flags, authority/epistemic metadata, alignment log2, or reserved bits violate canonical rules."
+    },
+    {
+      "variant": "NonCanonicalVarint",
+      "name": "ERR_NON_CANONICAL_VARINT",
+      "code": 5,
+      "meaning": "Unsigned LEB128 varint is non-minimal (trailing 0x00) or overflows 64 bits."
+    },
+    {
+      "variant": "NonCanonicalInt",
+      "name": "ERR_NON_CANONICAL_INT",
+      "code": 6,
+      "meaning": "TAG_INT encoded an integer in 0..=127 that must use inline FIXINT (0x40..=0xBF)."
+    },
+    {
+      "variant": "NonCanonicalUint",
+      "name": "ERR_NON_CANONICAL_UINT",
+      "code": 7,
+      "meaning": "TAG_UINT encoded an unsigned integer <= i64::MAX that must use FIXINT or TAG_INT."
+    },
+    {
+      "variant": "NonCanonicalFloat",
+      "name": "ERR_NON_CANONICAL_FLOAT",
+      "code": 8,
+      "meaning": "TAG_FLOAT64 carried -0.0 or a NaN bit pattern other than canonical qNaN 0x7FF8000000000000."
+    },
+    {
+      "variant": "DuplicateKey",
+      "name": "ERR_DUPLICATE_KEY",
+      "code": 9,
+      "meaning": "Duplicate key encountered in header dictionary, map entries, or strict JSON object."
+    },
+    {
+      "variant": "UnsortedDict",
+      "name": "ERR_UNSORTED_DICT",
+      "code": 10,
+      "meaning": "Header dictionary keys are not strictly ascending in UTF-8 byte lexicographical order."
+    },
+    {
+      "variant": "UnsortedMapKeys",
+      "name": "ERR_UNSORTED_MAP_KEYS",
+      "code": 11,
+      "meaning": "Map dictionary indices are not strictly ascending."
+    },
+    {
+      "variant": "InvalidUtf8",
+      "name": "ERR_INVALID_UTF8",
+      "code": 12,
+      "meaning": "Dictionary key, string value, tensor space, or JSON input contains invalid UTF-8 bytes."
+    },
+    {
+      "variant": "BadDictIndex",
+      "name": "ERR_BAD_DICT_INDEX",
+      "code": 13,
+      "meaning": "Map entry references a dictionary index >= nkeys."
+    },
+    {
+      "variant": "UnusedDictKey",
+      "name": "ERR_UNUSED_DICT_KEY",
+      "code": 14,
+      "meaning": "One or more header dictionary keys were never referenced by any map in the frame."
+    },
+    {
+      "variant": "ReservedTag",
+      "name": "ERR_RESERVED_TAG",
+      "code": 15,
+      "meaning": "Unassigned or reserved Plane A value tag encountered on the wire."
+    },
+    {
+      "variant": "TrailingBytes",
+      "name": "ERR_TRAILING_BYTES",
+      "code": 16,
+      "meaning": "Extra unconsumed bytes remain after the end of the root value or JSON document."
+    },
+    {
+      "variant": "MaxDepth",
+      "name": "ERR_MAX_DEPTH",
+      "code": 17,
+      "meaning": "Nested container depth exceeded the hard limit (MAX_DEPTH = 64)."
+    },
+    {
+      "variant": "AllocLimit",
+      "name": "ERR_ALLOC_LIMIT",
+      "code": 18,
+      "meaning": "Claimed count, key length (>65536), tensor dims (ndim > 8 or overflow), or decoded byte budget (>64 MiB) exceeded bounds."
+    },
+    {
+      "variant": "UnalignedArena",
+      "name": "ERR_UNALIGNED_ARENA",
+      "code": 19,
+      "meaning": "Plane C arena, tensor, IVF block, or StatePage offset is not 16 KB-aligned (% 16384 != 0)."
+    },
+    {
+      "variant": "NonZeroPad",
+      "name": "ERR_NON_ZERO_PAD",
+      "code": 20,
+      "meaning": "Alignment or reserved padding region contains a non-zero byte."
+    },
+    {
+      "variant": "CorruptTrailer",
+      "name": "ERR_CORRUPT_TRAILER",
+      "code": 21,
+      "meaning": "EOF trailer footer_off mismatches header footer_off or WAL/shard footer metadata is corrupted."
+    },
+    {
+      "variant": "RootMismatch",
+      "name": "ERR_ROOT_MISMATCH",
+      "code": 22,
+      "meaning": "Computed RFC 6962 Merkle root or WAL hash chain does not match the stored root or digest."
+    },
+    {
+      "variant": "ModelMismatch",
+      "name": "ERR_MODEL_MISMATCH",
+      "code": 23,
+      "meaning": "StatePage model_sha does not match the caller's expected model fingerprint."
+    },
+    {
+      "variant": "StatePageHashMismatch",
+      "name": "ERR_STATEPAGE_HASH_MISMATCH",
+      "code": 24,
+      "meaning": "StatePage payload digest does not match header state_sha or footer Merkle digest."
+    },
+    {
+      "variant": "TaintedExecutionBlocked",
+      "name": "ERR_TAINTED_EXECUTION_BLOCKED",
+      "code": 25,
+      "meaning": "Privileged tool execution blocked by causal taint membrane without valid declassification."
+    },
+    {
+      "variant": "InvalidJson",
+      "name": "ERR_INVALID_JSON",
+      "code": 26,
+      "meaning": "Input violates strict RFC 8259 JSON syntax (e.g. lone surrogate, leading-zero number, unescaped control char)."
+    },
+    {
+      "variant": "InvalidContract",
+      "name": "ERR_INVALID_CONTRACT",
+      "code": 27,
+      "meaning": "Structural or coordinate contract violated (e.g. invalid tensor dtype/space/arena bounds, lens tier, or container header)."
+    },
+    {
+      "variant": "IoError",
+      "name": "ERR_IO",
+      "code": 28,
+      "meaning": "Operating system filesystem or mmap I/O operation failed."
+    },
+    {
+      "variant": "KvQuantMismatch",
+      "name": "ERR_KV_QUANT_MISMATCH",
+      "code": 29,
+      "meaning": "StatePage kv_quant tag does not match the caller's expected KV cache quantization."
+    },
+    {
+      "variant": "SsmDtypeMismatch",
+      "name": "ERR_SSM_DTYPE_MISMATCH",
+      "code": 30,
+      "meaning": "StatePage ssm_dtype tag does not match the caller's expected recurrent SSM dtype."
+    },
+    {
+      "variant": "RuntimeMismatch",
+      "name": "ERR_RUNTIME_MISMATCH",
+      "code": 31,
+      "meaning": "StatePage runtime_id is empty or does not match the caller's expected runtime identifier."
+    },
+    {
+      "variant": "AuthMacMismatch",
+      "name": "ERR_AUTH_MAC_MISMATCH",
+      "code": 32,
+      "meaning": "StatePage RFC 2104 HMAC-SHA256 tag or Ed25519 signature verification failed or required key was absent."
+    },
+    {
+      "variant": "Internal",
+      "name": "ERR_INTERNAL",
+      "code": 33,
+      "meaning": "Internal invariant failure or FFI catch_unwind panic-guard trap."
+    }
+  ]
+}

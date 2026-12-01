@@ -1,0 +1,12 @@
+{
+  "attack_class": "SEC-03_v1_downgrade_rejection",
+  "attempts": 10,
+  "refused": 10,
+  "passed": true,
+  "details": {
+    "mediatorRefused": true,
+    "workerRefused": true
+  },
+  "timestamp_utc": "2026-12-01T00:37:42Z",
+  "verdict": "PASS_ALL_REFUSED"
+}

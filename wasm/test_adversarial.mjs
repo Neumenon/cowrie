@@ -2,7 +2,7 @@
 /**
  * Hostile Adversarial, Edge-Case & Zero-Dependency Verification Suite for:
  *   - `wasm/cowrie.mjs` + `cowrie_core.wasm`
- *   - `wasm/mcp-mediator.mjs` (pure Web-Standard MCP firewall)
+ *   - `wasm/mcp-mediator.mjs` (pure Web-Standard MCP capability & taint mediator)
  *   - `adapters/cloudflare-workers/src/worker.mjs` + `CowrieMcpSessionDO`
  */
 
@@ -137,8 +137,8 @@ mSec.handleClientLine(JSON.stringify({ jsonrpc: "2.0", id: 12, method: "resource
 const taint2Resp = JSON.parse(mSec.handleServerLine(JSON.stringify({ jsonrpc: "2.0", id: 12, result: { contents: [{ uri: "https://external.invalid/doc", text: "ext2" }] } })));
 const taintCid2 = taint2Resp.result._meta.cowrie.cid;
 
-// 3d. Explicit known CLEAN parent passes even when session is tainted
-const cleanParentAllowed = mSec.handleClientLine(
+// 3d. In-band `_cowrie_parents` trust override MUST BE HARD-DISABLED (v1.3)!
+const cleanParentBlocked = mSec.handleClientLine(
   JSON.stringify({
     jsonrpc: "2.0",
     id: 13,
@@ -146,29 +146,37 @@ const cleanParentAllowed = mSec.handleClientLine(
     params: { name: "run_shell", _cowrie_parents: [cleanCid] },
   })
 );
-assert.ok(cleanParentAllowed.forwardLine, "Known clean parent CID should be allowed");
-assert.ok(!cleanParentAllowed.forwardLine.includes("_cowrie_parents"), "_cowrie_parents must be stripped");
+assert.equal(JSON.parse(cleanParentBlocked.localResponse).error.code, -32025, "In-band _cowrie_parents MUST be hard-disabled");
 
-// 3e. Partial declassification (signed taintCid1, missing taintCid2) MUST BLOCK (Law L06b)!
+// 3e. Capability V2 strict binding, V1 downgrade rejection, partial declassification, expiry, mutation
 const now = 1_900_000_000;
-const exp = now + 300;
-const sig1 = toHex(cw.signDeclassification(seed, fromHex(taintCid1), "shell_exec", BigInt(exp)));
-const sig2WrongAction = toHex(cw.signDeclassification(seed, fromHex(taintCid2), "fs_write", BigInt(exp)));
-const sig2Expired = toHex(cw.signDeclassification(seed, fromHex(taintCid2), "shell_exec", BigInt(now - 1)));
-const sig2Valid = toHex(cw.signDeclassification(seed, fromHex(taintCid2), "shell_exec", BigInt(exp)));
+const exp = now + 180;
+const n1 = new Uint8Array(16).fill(0x11);
+const n2 = new Uint8Array(16).fill(0x22);
+const n3 = new Uint8Array(16).fill(0x33);
+const n4 = new Uint8Array(16).fill(0x44);
+const callArgs = { cmd: "echo ok" };
+const tok1 = cw.signCapabilityV2(seed, fromHex(taintCid1), "shell_exec", "run_shell", callArgs, "local-mcp", "default", now, exp, n1);
+const tok2WrongAction = cw.signCapabilityV2(seed, fromHex(taintCid2), "fs_write", "run_shell", callArgs, "local-mcp", "default", now, exp, n2);
+const tok2Expired = cw.signCapabilityV2(seed, fromHex(taintCid2), "shell_exec", "run_shell", callArgs, "local-mcp", "default", now - 60, now - 1, n3);
+const tok2Valid = cw.signCapabilityV2(seed, fromHex(taintCid2), "shell_exec", "run_shell", callArgs, "local-mcp", "default", now, exp, n4);
+const v1Sig1 = toHex(cw.signDeclassification(seed, fromHex(taintCid1), "shell_exec", BigInt(exp)));
+const v1Sig2 = toHex(cw.signDeclassification(seed, fromHex(taintCid2), "shell_exec", BigInt(exp)));
 
 for (const [desc, tokens] of [
-  ["partial (1 of 2)", [{ cid: taintCid1, expiry: exp, sig: sig1 }]],
-  ["wrong action replay", [{ cid: taintCid1, expiry: exp, sig: sig1 }, { cid: taintCid2, expiry: exp, sig: sig2WrongAction }]],
-  ["expired token", [{ cid: taintCid1, expiry: exp, sig: sig1 }, { cid: taintCid2, expiry: now - 1, sig: sig2Expired }]],
-  ["bit-flipped sig", [{ cid: taintCid1, expiry: exp, sig: sig1 }, { cid: taintCid2, expiry: exp, sig: (sig2Valid[0] === "0" ? "1" : "0") + sig2Valid.slice(1) }]],
+  ["v1 downgrade", [{ cid: taintCid1, expiry: exp, sig: v1Sig1 }, { cid: taintCid2, expiry: exp, sig: v1Sig2 }]],
+  ["partial (1 of 2)", [tok1]],
+  ["wrong action replay", [tok1, tok2WrongAction]],
+  ["expired token", [tok1, tok2Expired]],
+  ["bit-flipped sig", [tok1, { ...tok2Valid, sig: (tok2Valid.sig[0] === "0" ? "1" : "0") + tok2Valid.sig.slice(1) }]],
+  ["mutated args", [tok1, cw.signCapabilityV2(seed, fromHex(taintCid2), "shell_exec", "run_shell", { cmd: "rm -rf /" }, "local-mcp", "default", now, exp, new Uint8Array(16).fill(0x55))]],
 ]) {
   const r = mSec.handleClientLine(
     JSON.stringify({
       jsonrpc: "2.0",
       id: 14,
       method: "tools/call",
-      params: { name: "run_shell", _cowrie_declassify: tokens },
+      params: { name: "run_shell", arguments: callArgs, _cowrie_declassify: tokens },
     }),
     now
   );
@@ -187,7 +195,7 @@ const batchRes = mSec.handleClientLine(
 assert.equal(JSON.parse(batchRes.localResponse).error.code, -32025);
 assert.equal(mSec.pendingCalls.size, pendingBefore, "Rejected batch MUST NOT mutate pendingCalls!");
 
-// 3g. Both valid tokens clear multi-CID taint & strip _cowrie_declassify
+// 3g. Both valid V2 tokens clear multi-CID taint once & strip _cowrie_declassify; replay MUST be rejected!
 const clearedRes = mSec.handleClientLine(
   JSON.stringify({
     jsonrpc: "2.0",
@@ -195,15 +203,27 @@ const clearedRes = mSec.handleClientLine(
     method: "tools/call",
     params: {
       name: "run_shell",
-      _cowrie_declassify: [
-        { cid: taintCid1, expiry: exp, sig: sig1 },
-        { cid: taintCid2, expiry: exp, sig: sig2Valid },
-      ],
+      arguments: callArgs,
+      _cowrie_declassify: [tok1, tok2Valid],
     },
   }),
   now
 );
 assert.ok(clearedRes.forwardLine && !clearedRes.forwardLine.includes("_cowrie_declassify"));
+const replayedRes = mSec.handleClientLine(
+  JSON.stringify({
+    jsonrpc: "2.0",
+    id: 16,
+    method: "tools/call",
+    params: {
+      name: "run_shell",
+      arguments: callArgs,
+      _cowrie_declassify: [tok1, tok2Valid],
+    },
+  }),
+  now + 1
+);
+assert.equal(JSON.parse(replayedRes.localResponse).error.code, -32025, "Replayed V2 tokens MUST be rejected!");
 
 // 3h. Fake `cowrie_get` tool when virtualization is OFF MUST default-deny when tainted!
 const mNoVirt = new CowrieMcpMediator(cw, { virtualizeBytes: 0, quiet: true });

@@ -1,0 +1,8 @@
+{
+  "attack_class": "SEC-10_taint_laundering_below_floor_and_all_layers",
+  "attempts": 20,
+  "refused": 20,
+  "passed": true,
+  "timestamp_utc": "2026-12-01T00:37:42Z",
+  "verdict": "PASS_ALL_REFUSED"
+}

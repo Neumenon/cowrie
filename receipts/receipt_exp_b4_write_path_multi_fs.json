@@ -1,0 +1,152 @@
+{
+  "experiment": "EXP-B4",
+  "title": "Two-Filesystem StatePage Write-Path Decomposition & Physical Ceiling (Local btrfs NVMe vs Colab G4 overlayfs)",
+  "date": "2026-11-28",
+  "workload": {
+    "model_geometry": "GLM-4.7-Flash MLA BF16 (3 shards: 4160, 4224, 4160 tok = 12,544 tok)",
+    "payload_bytes": 679182336,
+    "payload_mode": "incompressible PRNG (anti-compression)",
+    "rounds_median": 3,
+    "script": "bench/bench_write_path.py"
+  },
+  "filesystems": {
+    "local_btrfs_nvme": {
+      "cpu": "AMD Ryzen 7 7700X 8-Core Processor",
+      "logical_cpus": 16,
+      "shani": true,
+      "mount": {
+        "target": "/home",
+        "source": "/dev/nvme1n1p3[/home]",
+        "fstype": "btrfs",
+        "options": "rw,relatime,seclabel,compress=zstd:1,ssd,discard=async,space_cache=v2,subvolid=257,subvol=/home"
+      },
+      "payload_bytes": 679182336,
+      "rounds": 3,
+      "python_staging": {
+        "current_3copy_ms": 1857.05,
+        "current_3copy_mb_s": 365.7,
+        "current_minor_faults": 319159,
+        "prefaulted_slab_ms": 80.64,
+        "prefaulted_slab_mb_s": 8422.3,
+        "slab_minor_faults": 0,
+        "staging_speedup_x": 23.03
+      },
+      "rust_os_stages": {
+        "merkle_shani_ms": 44.43,
+        "merkle_shani_mb_s": 15288.2,
+        "os_write_ms": 333.88,
+        "os_write_mb_s": 2034.2,
+        "os_fsync_ms": 269.71,
+        "os_fsync_mb_s": 2518.2,
+        "fsync_share_of_live_save_pct": 33.3,
+        "live_save_1t_ms": 810.8,
+        "live_save_1t_mb_s": 837.7,
+        "live_save_2w_wall_ms": 763.36,
+        "live_save_2w_wall_mb_s": 889.7,
+        "live_save_2w_summed_ms": 1171.29,
+        "live_save_2w_summed_mb_s": 579.9,
+        "fast_durable_false_3t_ms": 185.56,
+        "fast_durable_false_3t_mb_s": 3660.2,
+        "load_warm_ms": 44.61,
+        "load_warm_mb_s": 15225.9,
+        "load_cold_ms": 187.16,
+        "load_cold_mb_s": 3628.9
+      },
+      "disk_ceiling": {
+        "buffered_write_plus_fsync_ms": 1351.6,
+        "buffered_write_plus_fsync_mb_s": 502.5,
+        "odirect_1t_total_ms": 720.22,
+        "odirect_1t_mb_s": 943.0,
+        "odirect_4t_total_ms": 417.86,
+        "odirect_4t_mb_s": 1625.4
+      },
+      "cpu_sim_e2e_3shards": {
+        "current_3copy_plus_durable_ms": 2667.85,
+        "current_3copy_plus_durable_mb_s": 254.6,
+        "slab_plus_durable_ms": 891.44,
+        "slab_plus_durable_mb_s": 761.9,
+        "slab_plus_durable_false_3t_ms": 266.2,
+        "slab_plus_durable_false_3t_mb_s": 2551.4
+      },
+      "breakeven_vs_glm47_4k_prefill_1341ms_netgain_507ms": {
+        "durable_1t_save_per_shard_ms": 270.27,
+        "durable_1t_breakeven_reuses": 0.53,
+        "durable_false_3t_save_per_shard_ms": 61.85,
+        "durable_false_3t_breakeven_reuses": 0.12,
+        "note": "Per-shard save time divided by EXP-04 net TTFT gain (1341 - 834 = 507 ms/read). Excludes GPU D2H staging unless counted in E2E."
+      }
+    },
+    "colab_g4_overlayfs": {
+      "cpu": "AMD EPYC 9B45",
+      "logical_cpus": 48,
+      "shani": true,
+      "mount": {
+        "target": "/",
+        "source": "overlay",
+        "fstype": "overlay",
+        "options": "rw,relatime,lowerdir=81/fs:80/fs:79/fs:78/fs:77/fs:76/fs:75/fs:74/fs:73/fs:72/fs:71/fs:70/fs:69/fs:68/fs:67/fs:66/fs:65/fs:64/fs:63/fs:62/fs:61/fs:60/fs:59/fs:58/fs:57/fs:56/fs:55/fs:54/fs:53/fs:52/fs:51/fs:50/fs:49/fs:48/fs:47/fs:46/fs:45/fs:44/fs:43/fs:42/fs:41/fs:40/fs:39/fs:38/fs:37/fs:36/fs:35/fs:34/fs:33/fs:32/fs:31/fs:30/fs:29/fs:28/fs:27/fs:26/fs:25/fs:24/fs:23/fs:22/fs:21/fs:20/fs:19/fs:18/fs:17/fs:16/fs:15/fs:14/fs:13/fs:12/fs:11/fs:10/fs:9/fs:8/fs:7/fs:6/fs,upperdir=/var/lib/containerd/io.containerd.snapshotter.v1.gcfs/snapshotter/snapshots/82/fs,workdir=/var/lib/containerd/io.containerd.snapshotter.v1.gcfs/snapshotter/snapshots/82/work"
+      },
+      "payload_bytes": 679182336,
+      "rounds": 3,
+      "python_staging": {
+        "current_3copy_ms": 214.25,
+        "current_3copy_mb_s": 3170.0,
+        "current_minor_faults": 125490,
+        "prefaulted_slab_ms": 51.44,
+        "prefaulted_slab_mb_s": 13203.2,
+        "slab_minor_faults": 0,
+        "staging_speedup_x": 4.17
+      },
+      "rust_os_stages": {
+        "merkle_shani_ms": 37.17,
+        "merkle_shani_mb_s": 18271.6,
+        "os_write_ms": 154.24,
+        "os_write_mb_s": 4403.4,
+        "os_fsync_ms": 1908.81,
+        "os_fsync_mb_s": 355.8,
+        "fsync_share_of_live_save_pct": 90.8,
+        "live_save_1t_ms": 2101.84,
+        "live_save_1t_mb_s": 323.1,
+        "live_save_2w_wall_ms": 2109.9,
+        "live_save_2w_wall_mb_s": 321.9,
+        "live_save_2w_summed_ms": 3465.08,
+        "live_save_2w_summed_mb_s": 196.0,
+        "fast_durable_false_3t_ms": 114.48,
+        "fast_durable_false_3t_mb_s": 5932.5,
+        "load_warm_ms": 37.36,
+        "load_warm_mb_s": 18180.4,
+        "load_cold_ms": 79.95,
+        "load_cold_mb_s": 8495.3
+      },
+      "disk_ceiling": {
+        "buffered_write_plus_fsync_ms": 2158.84,
+        "buffered_write_plus_fsync_mb_s": 314.6,
+        "odirect_1t_total_ms": 1989.45,
+        "odirect_1t_mb_s": 341.4,
+        "odirect_4t_total_ms": 1996.89,
+        "odirect_4t_mb_s": 340.1
+      },
+      "cpu_sim_e2e_3shards": {
+        "current_3copy_plus_durable_ms": 2316.1,
+        "current_3copy_plus_durable_mb_s": 293.2,
+        "slab_plus_durable_ms": 2153.29,
+        "slab_plus_durable_mb_s": 315.4,
+        "slab_plus_durable_false_3t_ms": 165.93,
+        "slab_plus_durable_false_3t_mb_s": 4093.3
+      },
+      "breakeven_vs_glm47_4k_prefill_1341ms_netgain_507ms": {
+        "durable_1t_save_per_shard_ms": 700.61,
+        "durable_1t_breakeven_reuses": 1.38,
+        "durable_false_3t_save_per_shard_ms": 38.16,
+        "durable_false_3t_breakeven_reuses": 0.08,
+        "note": "Per-shard save time divided by EXP-04 net TTFT gain (1341 - 834 = 507 ms/read). Excludes GPU D2H staging unless counted in E2E."
+      }
+    }
+  },
+  "key_contradiction_and_verdict": {
+    "prior_draft_hypothesis": "Rev 2 draft extrapolated local Ryzen btrfs numbers to claim Python 3-copy staging (1,847 ms) was the universal bottleneck causing Colab's 212.22 MB/s save wall.",
+    "measured_reality": "EXACT OPPOSITE on Colab G4 overlayfs (EPYC 9B45, 48 vCPU): Python 3-copy staging is only 214.25 ms (3,170.0 MB/s), while file fsync() is 1,908.81 ms (355.8 MB/s) \u2014 90.8% of live 1T save (2,101.84 ms = 323.1 MB/s) and producing 3,465.08 ms summed = 196.0 MB/s under 2W contention (reproducing EXP-04's 212.22 MB/s!).",
+    "physical_ceiling_finding": "Colab overlayfs 4-thread O_DIRECT+fsync physical ceiling is only 340.1 MB/s (1,996.89 ms), vs local btrfs NVMe 1,625.4 MB/s (417.86 ms). durable=False 3T page-cache bursts hit 5,932.5 MB/s on Colab (3,660.2 MB/s local), proving durable=False works ONLY for bounded host-RAM working sets (ephemeral restart/fan-out cache), NOT continuous sustained multi-tenant disk eviction.",
+    "local_settled_correction": "Settled 3-round local btrfs 1T durable save is 837.7 MB/s (810.80 ms), lower than the 1-round cold-pool 1,456 MB/s previously reported; 2W summed contention drops to 579.9 MB/s (1,171.29 ms)."
+  }
+}

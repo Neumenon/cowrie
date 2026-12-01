@@ -1,0 +1,8 @@
+{
+  "attack_class": "SEC-08_expiry_skew_and_overlong_ttl",
+  "attempts": 6,
+  "refused": 6,
+  "passed": true,
+  "timestamp_utc": "2026-12-01T00:37:42Z",
+  "verdict": "PASS_ALL_REFUSED"
+}

@@ -10,3 +10,8 @@ __pycache__/
 wasm/cowrie_core.wasm
 wasm/*.tgz
 formal/lean/.lake/
+harness/witnesses.jsonl
+harness/cowrie-harness/target/
+docs/ECONOMIC-IMPACT-AND-OUTREACH.md
+docs/*.bak-*
+docs/*.draft.md

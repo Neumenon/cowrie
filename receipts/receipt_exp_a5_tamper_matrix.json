@@ -1,0 +1,322 @@
+{
+  "experiment": "EXP-A5",
+  "claim": "Receipts & audit tamper matrix (bitflip, truncation, model_sha, kv_quant, ssm_dtype, runtime_id, doc_cid, HMAC, swapped shards, CWZM, CWAL)",
+  "date": "2026-11-28",
+  "runtime": {
+    "libcowrie_core": "/tmp/cowrie-cargo-target/release/libcowrie_core.so",
+    "shani": true,
+    "payload_bytes": 9437321
+  },
+  "summary": {
+    "total_cases": 30,
+    "tamper_cases_refused": "26/26",
+    "all_passed": true,
+    "rough_edges_noted": [
+      "If a caller opens a StatePage with expected_doc_cid='' (omitted), swapping two validly HMAC-signed shards from the same model succeeds because HMAC binds each shard internally rather than to its filename.",
+      "If a caller explicitly passes verify_hash=False (warm trusted-mmap mode), payload byte bitflips are skipped because HMAC covers Page-0 [0..308) metadata+Merkle root, not payload bytes directly unless Merkle verification runs."
+    ],
+    "verdict": "PASS"
+  },
+  "cases": [
+    {
+      "case": "control_valid_hmac_statepage",
+      "surface": "CWSP",
+      "expect_refused": false,
+      "accepted": true,
+      "error_name": "OK",
+      "error_code": 0,
+      "passed": true,
+      "note": "size=9470046"
+    },
+    {
+      "case": "bitflip_cwrf_magic_byte0",
+      "surface": "CWSP",
+      "expect_refused": true,
+      "accepted": false,
+      "error_name": "ERR_AUTH_MAC_MISMATCH",
+      "error_code": 32,
+      "passed": true,
+      "note": "offset=0 (CWRF header magic)"
+    },
+    {
+      "case": "bitflip_cwsp_ctx_tokens_byte68",
+      "surface": "CWSP",
+      "expect_refused": true,
+      "accepted": false,
+      "error_name": "ERR_AUTH_MAC_MISMATCH",
+      "error_code": 32,
+      "passed": true,
+      "note": "offset=68 (Page-0 CWSP metadata covered by HMAC)"
+    },
+    {
+      "case": "bitflip_hmac_tag_byte320",
+      "surface": "CWSP",
+      "expect_refused": true,
+      "accepted": false,
+      "error_name": "ERR_AUTH_MAC_MISMATCH",
+      "error_code": 32,
+      "passed": true,
+      "note": "offset=320 (Page-0 HMAC-SHA256 tag)"
+    },
+    {
+      "case": "bitflip_page0_zero_pad_byte500",
+      "surface": "CWSP",
+      "expect_refused": true,
+      "accepted": false,
+      "error_name": "ERR_NON_ZERO_PAD",
+      "error_code": 20,
+      "passed": true,
+      "note": "offset=500 (Page-0 [340..16384) zero padding)"
+    },
+    {
+      "case": "bitflip_payload_first_byte",
+      "surface": "CWSP",
+      "expect_refused": true,
+      "accepted": false,
+      "error_name": "ERR_STATEPAGE_HASH_MISMATCH",
+      "error_code": 24,
+      "passed": true,
+      "note": "offset=16384 (Plane C payload byte 0 (leaf 0))"
+    },
+    {
+      "case": "bitflip_payload_middle_leaf2",
+      "surface": "CWSP",
+      "expect_refused": true,
+      "accepted": false,
+      "error_name": "ERR_STATEPAGE_HASH_MISMATCH",
+      "error_code": 24,
+      "passed": true,
+      "note": "offset=5259264 (Plane C payload inside 4 MiB leaf 1)"
+    },
+    {
+      "case": "bitflip_payload_last_byte",
+      "surface": "CWSP",
+      "expect_refused": true,
+      "accepted": false,
+      "error_name": "ERR_STATEPAGE_HASH_MISMATCH",
+      "error_code": 24,
+      "passed": true,
+      "note": "offset=9453704 (Plane C payload final byte)"
+    },
+    {
+      "case": "bitflip_payload_tail_pad",
+      "surface": "CWSP",
+      "expect_refused": true,
+      "accepted": false,
+      "error_name": "ERR_NON_ZERO_PAD",
+      "error_code": 20,
+      "passed": true,
+      "note": "offset=9469951 (Plane C 16KB tail zero padding)"
+    },
+    {
+      "case": "bitflip_footer_merkle_root",
+      "surface": "CWSP",
+      "expect_refused": true,
+      "accepted": false,
+      "error_name": "ERR_ROOT_MISMATCH",
+      "error_code": 22,
+      "passed": true,
+      "note": "offset=9470026 (Plane D Merkle root)"
+    },
+    {
+      "case": "bitflip_eof_trailer_magic",
+      "surface": "CWSP",
+      "expect_refused": true,
+      "accepted": false,
+      "error_name": "ERR_BAD_MAGIC",
+      "error_code": 2,
+      "passed": true,
+      "note": "offset=9470045 (Plane D EOF CWRF trailer)"
+    },
+    {
+      "case": "control_payload_bitflip_when_verify_hash_false",
+      "surface": "CWSP",
+      "expect_refused": false,
+      "accepted": true,
+      "error_name": "OK",
+      "error_code": 0,
+      "passed": true,
+      "note": "When caller passes verify_hash=False (trusted-mmap fast path), payload bitflip is NOT checked; HMAC only covers Page-0 [0..308) header/root."
+    },
+    {
+      "case": "truncate_0_bytes",
+      "surface": "CWSP",
+      "expect_refused": true,
+      "accepted": false,
+      "error_name": "ERR_TRUNCATED",
+      "error_code": 1,
+      "passed": true,
+      "note": "truncated_len=0 of 9470046"
+    },
+    {
+      "case": "truncate_half_page0_8192",
+      "surface": "CWSP",
+      "expect_refused": true,
+      "accepted": false,
+      "error_name": "ERR_TRUNCATED",
+      "error_code": 1,
+      "passed": true,
+      "note": "truncated_len=8192 of 9470046"
+    },
+    {
+      "case": "truncate_page0_only_16384",
+      "surface": "CWSP",
+      "expect_refused": true,
+      "accepted": false,
+      "error_name": "ERR_TRUNCATED",
+      "error_code": 1,
+      "passed": true,
+      "note": "truncated_len=16384 of 9470046"
+    },
+    {
+      "case": "truncate_mid_payload",
+      "surface": "CWSP",
+      "expect_refused": true,
+      "accepted": false,
+      "error_name": "ERR_BAD_MAGIC",
+      "error_code": 2,
+      "passed": true,
+      "note": "truncated_len=4735023 of 9470046"
+    },
+    {
+      "case": "truncate_missing_1_byte_eof",
+      "surface": "CWSP",
+      "expect_refused": true,
+      "accepted": false,
+      "error_name": "ERR_BAD_MAGIC",
+      "error_code": 2,
+      "passed": true,
+      "note": "truncated_len=9470045 of 9470046"
+    },
+    {
+      "case": "truncate_missing_footer_94b",
+      "surface": "CWSP",
+      "expect_refused": true,
+      "accepted": false,
+      "error_name": "ERR_BAD_MAGIC",
+      "error_code": 2,
+      "passed": true,
+      "note": "truncated_len=9469952 of 9470046"
+    },
+    {
+      "case": "wrong_model_sha",
+      "surface": "CWSP",
+      "expect_refused": true,
+      "accepted": false,
+      "error_name": "ERR_MODEL_MISMATCH",
+      "error_code": 23,
+      "passed": true,
+      "note": ""
+    },
+    {
+      "case": "wrong_kv_quant_fp16_vs_q4",
+      "surface": "CWSP",
+      "expect_refused": true,
+      "accepted": false,
+      "error_name": "ERR_KV_QUANT_MISMATCH",
+      "error_code": 29,
+      "passed": true,
+      "note": ""
+    },
+    {
+      "case": "wrong_ssm_dtype_fp16_vs_fp32",
+      "surface": "CWSP",
+      "expect_refused": true,
+      "accepted": false,
+      "error_name": "ERR_SSM_DTYPE_MISMATCH",
+      "error_code": 30,
+      "passed": true,
+      "note": ""
+    },
+    {
+      "case": "wrong_runtime_id_vllm_vs_llama",
+      "surface": "CWSP",
+      "expect_refused": true,
+      "accepted": false,
+      "error_name": "ERR_RUNTIME_MISMATCH",
+      "error_code": 31,
+      "passed": true,
+      "note": ""
+    },
+    {
+      "case": "wrong_doc_cid",
+      "surface": "CWSP",
+      "expect_refused": true,
+      "accepted": false,
+      "error_name": "ERR_INVALID_CONTRACT",
+      "error_code": 27,
+      "passed": true,
+      "note": ""
+    },
+    {
+      "case": "swapped_shard_with_doc_cid_pinned",
+      "surface": "CWSP",
+      "expect_refused": true,
+      "accepted": false,
+      "error_name": "ERR_INVALID_CONTRACT",
+      "error_code": 27,
+      "passed": true,
+      "note": "Valid shard B swapped into A's file path with expected_doc_cid=A"
+    },
+    {
+      "case": "swapped_shard_without_doc_cid_arg",
+      "surface": "CWSP",
+      "expect_refused": false,
+      "accepted": true,
+      "error_name": "OK",
+      "error_code": 0,
+      "passed": true,
+      "note": "ROUGH EDGE CHECK: If caller omits expected_doc_cid='', swapping two validly signed shards for the same model is ACCEPTED unless caller pins expected_doc_cid."
+    },
+    {
+      "case": "wrong_hmac_key",
+      "surface": "CWSP",
+      "expect_refused": true,
+      "accepted": false,
+      "error_name": "ERR_AUTH_MAC_MISMATCH",
+      "error_code": 32,
+      "passed": true,
+      "note": ""
+    },
+    {
+      "case": "missing_hmac_key_on_signed_shard",
+      "surface": "CWSP",
+      "expect_refused": true,
+      "accepted": false,
+      "error_name": "ERR_AUTH_MAC_MISMATCH",
+      "error_code": 32,
+      "passed": true,
+      "note": ""
+    },
+    {
+      "case": "cwzm_leaf_bitflip",
+      "surface": "CWZM",
+      "expect_refused": true,
+      "accepted": false,
+      "error_name": "ERR_NON_CANONICAL_FLAGS",
+      "error_code": 4,
+      "passed": true,
+      "note": ""
+    },
+    {
+      "case": "cwwal_mid_log_bitflip",
+      "surface": "CWAL",
+      "expect_refused": true,
+      "accepted": false,
+      "error_name": "ERR_ROOT_MISMATCH",
+      "error_code": 22,
+      "passed": true,
+      "note": ""
+    },
+    {
+      "case": "cwwal_torn_tail_recovery",
+      "surface": "CWAL",
+      "expect_refused": false,
+      "accepted": true,
+      "error_name": "OK",
+      "error_code": 0,
+      "passed": true,
+      "note": "recovered=9/10"
+    }
+  ]
+}

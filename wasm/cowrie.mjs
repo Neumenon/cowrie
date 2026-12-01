@@ -414,5 +414,162 @@ export async function createCowrieWasm(wasmBytesOrResponse) {
       );
       return rc === 0;
     },
+
+    canonicalArgsHash(args) {
+      const raw =
+        args === undefined || args === null
+          ? enc.encode("{}")
+          : typeof args === "string"
+            ? enc.encode(args)
+            : args instanceof Uint8Array
+              ? args
+              : enc.encode(JSON.stringify(args));
+      const outPtr = ex.cowrie_wasm_alloc(32);
+      try {
+        const rc = withBytes(raw, (p, n) => ex.cowrie_canonical_args_hash(p, n, outPtr));
+        check(rc);
+        return u8Mem().slice(outPtr, outPtr + 32);
+      } finally {
+        ex.cowrie_wasm_free(outPtr, 32);
+      }
+    },
+
+    signCapabilityV2(
+      seed32,
+      targetCid34,
+      action,
+      toolName,
+      args,
+      destination,
+      sessionId,
+      issuedAtUnixSecs,
+      expiryUnixSecs,
+      nonce16
+    ) {
+      if (!(seed32 instanceof Uint8Array) || seed32.length !== 32) {
+        throw new Error("Expected 32-byte Uint8Array seed");
+      }
+      if (!(targetCid34 instanceof Uint8Array) || targetCid34.length !== 34) {
+        throw new Error("Expected 34-byte Uint8Array CID");
+      }
+      if (!(nonce16 instanceof Uint8Array) || nonce16.length !== 16) {
+        throw new Error("Expected 16-byte Uint8Array nonce");
+      }
+      const actCode = resolveActionCode(action);
+      if (actCode === 0) throw new Error("Capability V2 action must be privileged");
+      const iat = toU64BigInt(issuedAtUnixSecs, "issuedAtUnixSecs");
+      const exp = toU64BigInt(expiryUnixSecs, "expiryUnixSecs");
+      const argsHash =
+        args instanceof Uint8Array && args.length === 32 ? args : this.canonicalArgsHash(args);
+      const toolB = enc.encode(String(toolName || ""));
+      const destB = enc.encode(String(destination || ""));
+      const sessB = enc.encode(String(sessionId || ""));
+      const sigPtr = ex.cowrie_wasm_alloc(64);
+      try {
+        const rc = withBytes(
+          seed32,
+          (sp) =>
+            withBytes(targetCid34, (cp) =>
+              withBytes(toolB, (tp, tn) =>
+                withBytes(argsHash, (ahp) =>
+                  withBytes(destB, (dp, dn) =>
+                    withBytes(sessB, (ssp, ssn) =>
+                      withBytes(nonce16, (np) =>
+                        ex.cowrie_cap_v2_sign(
+                          sp, cp, actCode, tp, tn, ahp, dp, dn, ssp, ssn, iat, exp, np, sigPtr
+                        )
+                      )
+                    )
+                  )
+                )
+              )
+            ),
+          true
+        );
+        check(rc);
+        const sig = u8Mem().slice(sigPtr, sigPtr + 64);
+        return {
+          version: 2,
+          cid: toHex(targetCid34),
+          action,
+          tool: String(toolName),
+          args_hash: toHex(argsHash),
+          destination: String(destination),
+          session_id: String(sessionId),
+          issued_at: Number(iat),
+          expiry: Number(exp),
+          nonce: toHex(nonce16),
+          sig: toHex(sig),
+        };
+      } finally {
+        ex.cowrie_wasm_free(sigPtr, 64);
+      }
+    },
+
+    verifyCapabilityV2(
+      pubkey32,
+      token,
+      {
+        expectedTargetCid34,
+        expectedAction,
+        expectedToolName,
+        expectedArgs,
+        expectedDestination,
+        expectedSessionId,
+        nowUnixSecs,
+        maxTtlSecs = 300,
+      }
+    ) {
+      if (!token || typeof token !== "object" || token.version !== 2) return false;
+      if (!(pubkey32 instanceof Uint8Array) || pubkey32.length !== 32) return false;
+      if (!(expectedTargetCid34 instanceof Uint8Array) || expectedTargetCid34.length !== 34) return false;
+      try {
+        const actCode = resolveActionCode(expectedAction);
+        if (actCode === 0) return false;
+        if (token.action !== undefined && token.action !== expectedAction) return false;
+        if (String(token.cid || "").toLowerCase() !== toHex(expectedTargetCid34)) return false;
+        if (token.tool !== expectedToolName) return false;
+        if (token.destination !== expectedDestination) return false;
+        if (token.session_id !== expectedSessionId) return false;
+        const iat = toU64BigInt(token.issued_at, "issued_at");
+        const exp = toU64BigInt(token.expiry, "expiry");
+        const now = toU64BigInt(nowUnixSecs, "nowUnixSecs");
+        const maxTtl = toU64BigInt(maxTtlSecs, "maxTtlSecs");
+        const nonceB = fromHex(String(token.nonce || ""));
+        const sigB = fromHex(String(token.sig || ""));
+        const tokArgsHash = fromHex(String(token.args_hash || ""));
+        if (nonceB.length !== 16 || sigB.length !== 64 || tokArgsHash.length !== 32) return false;
+        const expArgsHash =
+          expectedArgs instanceof Uint8Array && expectedArgs.length === 32
+            ? expectedArgs
+            : this.canonicalArgsHash(expectedArgs);
+        if (toHex(tokArgsHash) !== toHex(expArgsHash)) return false;
+        const toolB = enc.encode(String(expectedToolName || ""));
+        const destB = enc.encode(String(expectedDestination || ""));
+        const sessB = enc.encode(String(expectedSessionId || ""));
+        const rc = withBytes(pubkey32, (pkp) =>
+          withBytes(expectedTargetCid34, (cp) =>
+            withBytes(toolB, (tp, tn) =>
+              withBytes(expArgsHash, (ahp) =>
+                withBytes(destB, (dp, dn) =>
+                  withBytes(sessB, (ssp, ssn) =>
+                    withBytes(nonceB, (np) =>
+                      withBytes(sigB, (sgp) =>
+                        ex.cowrie_cap_v2_verify(
+                          pkp, cp, actCode, tp, tn, ahp, dp, dn, ssp, ssn, iat, exp, np, sgp, now, maxTtl
+                        )
+                      )
+                    )
+                  )
+                )
+              )
+            )
+          )
+        );
+        return rc === 0;
+      } catch {
+        return false;
+      }
+    },
   };
 }

@@ -1,0 +1,64 @@
+{
+  "cpu": "AMD Ryzen 7 7700X 8-Core Processor",
+  "logical_cpus": 16,
+  "shani": true,
+  "dir": "/home/omen/.cache/cowrie-write-bench",
+  "mount": {
+    "target": "/home",
+    "source": "/dev/nvme1n1p3[/home]",
+    "fstype": "btrfs",
+    "options": "rw,relatime,seclabel,compress=zstd:1,ssd,discard=async,space_cache=v2,subvolid=257,subvol=/home"
+  },
+  "payload_mode": "incompressible",
+  "payload_bytes": 679182336,
+  "shard_tokens": [
+    4160,
+    4224,
+    4160
+  ],
+  "shard_bytes": [
+    225239040,
+    228704256,
+    225239040
+  ],
+  "rounds": 2,
+  "has_durable_kw": true,
+  "python_staging": {
+    "gather_ms": 690.5189515091479,
+    "gather_minflt": 132340.0,
+    "stack_ms": 748.0561085103545,
+    "stack_minflt": 165819.5,
+    "tobytes_ms": 185.97511554253288,
+    "tobytes_minflt": 54991.0,
+    "current_total_ms": 1624.5501755620353,
+    "slab_gather_ms": 85.58373100822791,
+    "slab_minflt": 0.5
+  },
+  "rust_os_stages": {
+    "merkle_ms": 45.82198997377418,
+    "open_hmac_parse_ms": 0.17258699517697096,
+    "os_open_ms": 0.13108746497891843,
+    "os_write_ms": 325.04848699318245,
+    "os_fsync_ms": 522.3471345379949,
+    "os_rename_ms": 0.22753604571335018,
+    "os_dir_fsync_ms": 4.490969004109502,
+    "os_plus_merkle_sum_ms": 898.0672040197533,
+    "os_plus_merkle_nodurable_1t_ms": 371.2291004776489,
+    "live_save_1t_ms": 679.5390015176963,
+    "live_save_2w_wall_ms": 1506.7372349731158,
+    "live_save_2w_summed_ms": 2010.1772469934076,
+    "fast_durable_false_1t_ms": 422.58356750244275,
+    "fast_durable_false_3t_ms": 165.43653048574924,
+    "load_warm_ms": 45.99457696895115,
+    "load_cold_ms": 175.4190585052129
+  },
+  "disk_ceiling": {
+    "buf_write_ms": 316.6582690028008,
+    "buf_fsync_ms": 281.65937701123767,
+    "buf_total_ms": 598.3176460140385,
+    "odirect_1t_write_ms": 714.2175220069475,
+    "odirect_1t_total_ms": 716.5699840406887,
+    "odirect_4t_write_ms": 415.967641514726,
+    "odirect_4t_total_ms": 420.10315804509446
+  }
+}

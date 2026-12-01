@@ -679,3 +679,525 @@ impl DeclassificationToken {
         Ok(())
     }
 }
+
+// =========================================================================
+// COWRIE CAPABILITY TOKENS V2 (`COWRIE_CAP_V2\0`)
+// Bound to: target_cid, action, tool_name, canonical args_hash, destination,
+// session_id, issued_at, short expiry, and single-use 16-byte nonce.
+// =========================================================================
+
+pub const CAPABILITY_V2_DOMAIN: &[u8] = b"COWRIE_CAP_V2\0";
+pub const CHALLENGE_V2_DOMAIN: &[u8] = b"COWRIE_CHAL_V2\0";
+pub const DEFAULT_MAX_CAP_TTL_SECS: u64 = 300;
+pub const MAX_CLOCK_SKEW_SECS: u64 = 30;
+pub const MAX_CAP_FIELD_LEN: usize = 1024;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CapabilityTokenV2 {
+    pub target_cid: [u8; 34],
+    pub action: ToolAction,
+    pub tool_name: String,
+    pub args_hash: [u8; 32],
+    pub destination: String,
+    pub session_id: String,
+    pub issued_at_unix_secs: u64,
+    pub expiry_unix_secs: u64,
+    pub nonce: [u8; 16],
+    pub signature: [u8; 64],
+}
+
+fn is_all_zero_16(b: &[u8; 16]) -> bool {
+    let mut acc = 0u8;
+    for &x in b {
+        acc |= x;
+    }
+    acc == 0
+}
+
+fn ct_eq_16(a: &[u8; 16], b: &[u8; 16]) -> bool {
+    let mut diff = 0u8;
+    for i in 0..16 {
+        diff |= a[i] ^ b[i];
+    }
+    diff == 0
+}
+
+/// Strip top-level `_cowrie_*` control keys from a parsed JSON arguments value before canonical hashing.
+pub fn strip_cowrie_control_args(val: &crate::canonical::Value) -> crate::canonical::Value {
+    match val {
+        crate::canonical::Value::Map(entries) => {
+            let filtered: Vec<(String, crate::canonical::Value)> = entries
+                .iter()
+                .filter(|(k, _)| !k.starts_with("_cowrie_"))
+                .cloned()
+                .collect();
+            crate::canonical::Value::Map(filtered)
+        }
+        other => other.clone(),
+    }
+}
+
+/// Compute the deterministic 32-byte SHA-256 hash of canonically COWR-encoded tool arguments.
+/// Rejects malformed JSON, duplicate keys, or syntax smuggling fail-closed.
+pub fn canonical_args_hash_value(val: &crate::canonical::Value) -> Result<[u8; 32], CowrieError> {
+    let clean = strip_cowrie_control_args(val);
+    let wire = crate::canonical::encode_frame(
+        &clean,
+        crate::trust::AUTH_VERIFIED_TOOL,
+        crate::trust::EPI_OBSERVED,
+    )?;
+    Ok(crate::sha256::sha256(&wire))
+}
+
+/// Parse strict RFC 8259 JSON arguments (empty slice -> `{}`) and return their canonical 32-byte hash.
+pub fn canonical_args_hash_json(args_json_utf8: &[u8]) -> Result<[u8; 32], CowrieError> {
+    let s = std::str::from_utf8(args_json_utf8).map_err(|_| CowrieError::InvalidUtf8)?;
+    let trimmed = s.trim();
+    let val = if trimmed.is_empty() {
+        crate::canonical::Value::Map(Vec::new())
+    } else {
+        crate::canonical::parse_plain_json_to_value(trimmed)?
+    };
+    canonical_args_hash_value(&val)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn build_capability_v2_preimage(
+    target_cid: &[u8; 34],
+    action: ToolAction,
+    tool_name: &str,
+    args_hash: &[u8; 32],
+    destination: &str,
+    session_id: &str,
+    issued_at_unix_secs: u64,
+    expiry_unix_secs: u64,
+    nonce: &[u8; 16],
+) -> Result<Vec<u8>, CowrieError> {
+    if !action.is_privileged() {
+        return Err(CowrieError::InvalidContract);
+    }
+    if tool_name.is_empty()
+        || destination.is_empty()
+        || session_id.is_empty()
+        || tool_name.len() > MAX_CAP_FIELD_LEN
+        || destination.len() > MAX_CAP_FIELD_LEN
+        || session_id.len() > MAX_CAP_FIELD_LEN
+    {
+        return Err(CowrieError::InvalidContract);
+    }
+    if is_all_zero_16(nonce) {
+        return Err(CowrieError::InvalidContract);
+    }
+    if expiry_unix_secs <= issued_at_unix_secs {
+        return Err(CowrieError::InvalidContract);
+    }
+    let cap = CAPABILITY_V2_DOMAIN.len()
+        + 34
+        + 1
+        + 8
+        + 8
+        + 16
+        + 32
+        + 4
+        + tool_name.len()
+        + 4
+        + destination.len()
+        + 4
+        + session_id.len();
+    let mut msg = Vec::with_capacity(cap);
+    msg.extend_from_slice(CAPABILITY_V2_DOMAIN);
+    msg.extend_from_slice(target_cid);
+    msg.push(action_to_code(action));
+    msg.extend_from_slice(&issued_at_unix_secs.to_le_bytes());
+    msg.extend_from_slice(&expiry_unix_secs.to_le_bytes());
+    msg.extend_from_slice(nonce);
+    msg.extend_from_slice(args_hash);
+    msg.extend_from_slice(&(tool_name.len() as u32).to_le_bytes());
+    msg.extend_from_slice(tool_name.as_bytes());
+    msg.extend_from_slice(&(destination.len() as u32).to_le_bytes());
+    msg.extend_from_slice(destination.as_bytes());
+    msg.extend_from_slice(&(session_id.len() as u32).to_le_bytes());
+    msg.extend_from_slice(session_id.as_bytes());
+    Ok(msg)
+}
+
+impl CapabilityTokenV2 {
+    #[allow(clippy::too_many_arguments)]
+    pub fn sign(
+        owner_seed: &[u8; 32],
+        target_cid: [u8; 34],
+        action: ToolAction,
+        tool_name: &str,
+        args_hash: [u8; 32],
+        destination: &str,
+        session_id: &str,
+        issued_at_unix_secs: u64,
+        expiry_unix_secs: u64,
+        nonce: [u8; 16],
+    ) -> Result<Self, CowrieError> {
+        let msg = build_capability_v2_preimage(
+            &target_cid,
+            action,
+            tool_name,
+            &args_hash,
+            destination,
+            session_id,
+            issued_at_unix_secs,
+            expiry_unix_secs,
+            &nonce,
+        )?;
+        let signature = ed25519_sign(owner_seed, &msg);
+        Ok(Self {
+            target_cid,
+            action,
+            tool_name: tool_name.to_string(),
+            args_hash,
+            destination: destination.to_string(),
+            session_id: session_id.to_string(),
+            issued_at_unix_secs,
+            expiry_unix_secs,
+            nonce,
+            signature,
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn verify(
+        &self,
+        owner_pubkey: &[u8; 32],
+        expected_target_cid: &[u8; 34],
+        expected_action: ToolAction,
+        expected_tool_name: &str,
+        expected_args_hash: &[u8; 32],
+        expected_destination: &str,
+        expected_session_id: &str,
+        now_unix_secs: u64,
+        max_ttl_secs: u64,
+    ) -> Result<(), CowrieError> {
+        let max_ttl = if max_ttl_secs == 0 {
+            DEFAULT_MAX_CAP_TTL_SECS
+        } else {
+            max_ttl_secs
+        };
+        if !expected_action.is_privileged() || self.action != expected_action {
+            return Err(CowrieError::AuthMacMismatch);
+        }
+        if self.target_cid != *expected_target_cid {
+            return Err(CowrieError::AuthMacMismatch);
+        }
+        if self.tool_name != expected_tool_name
+            || self.destination != expected_destination
+            || self.session_id != expected_session_id
+        {
+            return Err(CowrieError::AuthMacMismatch);
+        }
+        if !ct_eq_32(&self.args_hash, expected_args_hash) {
+            return Err(CowrieError::AuthMacMismatch);
+        }
+        if is_all_zero_16(&self.nonce) {
+            return Err(CowrieError::AuthMacMismatch);
+        }
+        if self.expiry_unix_secs <= self.issued_at_unix_secs {
+            return Err(CowrieError::AuthMacMismatch);
+        }
+        if self.expiry_unix_secs.saturating_sub(self.issued_at_unix_secs) > max_ttl {
+            return Err(CowrieError::AuthMacMismatch);
+        }
+        if self.issued_at_unix_secs > now_unix_secs.saturating_add(MAX_CLOCK_SKEW_SECS) {
+            return Err(CowrieError::AuthMacMismatch);
+        }
+        if now_unix_secs > self.expiry_unix_secs {
+            return Err(CowrieError::AuthMacMismatch);
+        }
+        let msg = build_capability_v2_preimage(
+            &self.target_cid,
+            self.action,
+            &self.tool_name,
+            &self.args_hash,
+            &self.destination,
+            &self.session_id,
+            self.issued_at_unix_secs,
+            self.expiry_unix_secs,
+            &self.nonce,
+        )
+        .map_err(|_| CowrieError::AuthMacMismatch)?;
+        if !ed25519_verify_strict(owner_pubkey, &msg, &self.signature) {
+            return Err(CowrieError::AuthMacMismatch);
+        }
+        Ok(())
+    }
+}
+
+/// Single-use nonce ledger preventing V2 capability replay within a session and (when disk-backed)
+/// across OS process restarts via an `O_NOFOLLOW`, `0600`, `fsync`'d append-only journal.
+pub struct NonceLedger {
+    seen: std::collections::HashSet<[u8; 16]>,
+    #[cfg(unix)]
+    file: Option<std::fs::File>,
+}
+
+#[cfg(unix)]
+const NONCE_LEDGER_MAGIC: &[u8; 8] = b"CWNL0002";
+#[cfg(unix)]
+const NONCE_RECORD_BYTES: usize = 24; // nonce(16) || expiry_u64_le(8)
+
+impl NonceLedger {
+    pub fn new_in_memory() -> Self {
+        Self {
+            seen: std::collections::HashSet::new(),
+            #[cfg(unix)]
+            file: None,
+        }
+    }
+
+    #[cfg(unix)]
+    pub fn open_durable(path: &std::path::Path) -> Result<Self, CowrieError> {
+        use std::io::{Read, Seek, SeekFrom, Write};
+        use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+
+        #[cfg(all(target_os = "linux", any(target_arch = "aarch64", target_arch = "arm")))]
+        const O_NOFOLLOW: i32 = 0o100000;
+        #[cfg(all(target_os = "linux", not(any(target_arch = "aarch64", target_arch = "arm"))))]
+        const O_NOFOLLOW: i32 = 0o400000;
+        #[cfg(target_os = "macos")]
+        const O_NOFOLLOW: i32 = 0x0100;
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+        const O_NOFOLLOW: i32 = 0;
+
+        if let Some(parent) = path.parent() {
+            if !parent.as_os_str().is_empty() {
+                std::fs::create_dir_all(parent).map_err(|_| CowrieError::IoError)?;
+            }
+        }
+        let mut file = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .mode(0o600)
+            .custom_flags(O_NOFOLLOW)
+            .open(path)
+            .map_err(|_| CowrieError::IoError)?;
+        let meta = file.metadata().map_err(|_| CowrieError::IoError)?;
+        if !meta.file_type().is_file() || (meta.mode() & 0o077) != 0 {
+            return Err(CowrieError::InvalidContract);
+        }
+
+        let mut seen = std::collections::HashSet::new();
+        let mut raw = Vec::new();
+        file.read_to_end(&mut raw).map_err(|_| CowrieError::IoError)?;
+        if raw.is_empty() {
+            file.write_all(NONCE_LEDGER_MAGIC)
+                .map_err(|_| CowrieError::IoError)?;
+            file.sync_data().map_err(|_| CowrieError::IoError)?;
+        } else {
+            if raw.len() < NONCE_LEDGER_MAGIC.len() || &raw[..8] != NONCE_LEDGER_MAGIC {
+                return Err(CowrieError::BadMagic);
+            }
+            let body = &raw[8..];
+            if body.len() % NONCE_RECORD_BYTES != 0 {
+                return Err(CowrieError::Truncated);
+            }
+            for chunk in body.chunks_exact(NONCE_RECORD_BYTES) {
+                let mut nonce = [0u8; 16];
+                nonce.copy_from_slice(&chunk[..16]);
+                seen.insert(nonce);
+            }
+            file.seek(SeekFrom::End(0))
+                .map_err(|_| CowrieError::IoError)?;
+        }
+        Ok(Self {
+            seen,
+            file: Some(file),
+        })
+    }
+
+    pub fn contains(&self, nonce: &[u8; 16]) -> bool {
+        self.seen.contains(nonce)
+    }
+
+    pub fn len(&self) -> usize {
+        self.seen.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.seen.is_empty()
+    }
+
+    /// Atomically reject reuse and durably persist the consumed nonce before returning `Ok(())`.
+    pub fn consume(&mut self, nonce: [u8; 16], expiry_unix_secs: u64) -> Result<(), CowrieError> {
+        if is_all_zero_16(&nonce) || self.seen.contains(&nonce) {
+            return Err(CowrieError::AuthMacMismatch);
+        }
+        #[cfg(unix)]
+        if let Some(ref mut f) = self.file {
+            use std::io::Write;
+            let mut rec = [0u8; NONCE_RECORD_BYTES];
+            rec[..16].copy_from_slice(&nonce);
+            rec[16..24].copy_from_slice(&expiry_unix_secs.to_le_bytes());
+            f.write_all(&rec).map_err(|_| CowrieError::IoError)?;
+            f.sync_data().map_err(|_| CowrieError::IoError)?;
+        }
+        #[cfg(not(unix))]
+        let _ = expiry_unix_secs;
+        self.seen.insert(nonce);
+        Ok(())
+    }
+}
+
+/// Verifier-minted single-use challenge for stateless/O(1)-memory V2 capability verification.
+/// Replay is impossible by construction: the verifier mints an HMAC-bound challenge nonce at a
+/// strictly monotonic epoch and burns the active challenge immediately on verification or rotation.
+#[derive(Clone, Debug)]
+pub struct IssuedChallenge {
+    pub epoch: u64,
+    pub nonce: [u8; 16],
+    pub issued_at_unix_secs: u64,
+    pub expiry_unix_secs: u64,
+    pub binding_mac: [u8; 32],
+}
+
+pub struct StatelessChallengeVerifier {
+    secret: [u8; 32],
+    epoch: u64,
+    active: Option<IssuedChallenge>,
+}
+
+impl StatelessChallengeVerifier {
+    pub fn new(verifier_secret: [u8; 32]) -> Self {
+        Self {
+            secret: verifier_secret,
+            epoch: 0,
+            active: None,
+        }
+    }
+
+    fn compute_binding_mac(
+        secret: &[u8; 32],
+        epoch: u64,
+        issued_at: u64,
+        expiry: u64,
+        tool_name: &str,
+        args_hash: &[u8; 32],
+        destination: &str,
+        session_id: &str,
+    ) -> [u8; 32] {
+        let mut msg = Vec::with_capacity(
+            CHALLENGE_V2_DOMAIN.len()
+                + 8
+                + 8
+                + 8
+                + 32
+                + 12
+                + tool_name.len()
+                + destination.len()
+                + session_id.len(),
+        );
+        msg.extend_from_slice(CHALLENGE_V2_DOMAIN);
+        msg.extend_from_slice(&epoch.to_le_bytes());
+        msg.extend_from_slice(&issued_at.to_le_bytes());
+        msg.extend_from_slice(&expiry.to_le_bytes());
+        msg.extend_from_slice(args_hash);
+        msg.extend_from_slice(&(tool_name.len() as u32).to_le_bytes());
+        msg.extend_from_slice(tool_name.as_bytes());
+        msg.extend_from_slice(&(destination.len() as u32).to_le_bytes());
+        msg.extend_from_slice(destination.as_bytes());
+        msg.extend_from_slice(&(session_id.len() as u32).to_le_bytes());
+        msg.extend_from_slice(session_id.as_bytes());
+        crate::sha256::hmac_sha256(secret, &msg)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn issue_challenge(
+        &mut self,
+        tool_name: &str,
+        args_hash: &[u8; 32],
+        destination: &str,
+        session_id: &str,
+        now_unix_secs: u64,
+        ttl_secs: u64,
+    ) -> Result<IssuedChallenge, CowrieError> {
+        if tool_name.is_empty() || destination.is_empty() || session_id.is_empty() {
+            return Err(CowrieError::InvalidContract);
+        }
+        let ttl = ttl_secs.clamp(1, DEFAULT_MAX_CAP_TTL_SECS);
+        let expiry = now_unix_secs.saturating_add(ttl);
+        self.epoch = self.epoch.wrapping_add(1).max(1);
+        let mac = Self::compute_binding_mac(
+            &self.secret,
+            self.epoch,
+            now_unix_secs,
+            expiry,
+            tool_name,
+            args_hash,
+            destination,
+            session_id,
+        );
+        let mut nonce = [0u8; 16];
+        nonce.copy_from_slice(&mac[..16]);
+        if is_all_zero_16(&nonce) {
+            nonce[0] = 1;
+        }
+        let chal = IssuedChallenge {
+            epoch: self.epoch,
+            nonce,
+            issued_at_unix_secs: now_unix_secs,
+            expiry_unix_secs: expiry,
+            binding_mac: mac,
+        };
+        self.active = Some(chal.clone());
+        Ok(chal)
+    }
+
+    /// Consume the active verifier-issued challenge and strictly verify the V2 capability token.
+    /// Any attempt to replay the token fails immediately because the active slot is burned and epoch rotated.
+    #[allow(clippy::too_many_arguments)]
+    pub fn verify_and_consume(
+        &mut self,
+        token: &CapabilityTokenV2,
+        owner_pubkey: &[u8; 32],
+        expected_target_cid: &[u8; 34],
+        expected_action: ToolAction,
+        expected_tool_name: &str,
+        expected_args_hash: &[u8; 32],
+        expected_destination: &str,
+        expected_session_id: &str,
+        now_unix_secs: u64,
+        max_ttl_secs: u64,
+    ) -> Result<(), CowrieError> {
+        let Some(chal) = self.active.take() else {
+            return Err(CowrieError::AuthMacMismatch);
+        };
+        // Rotate epoch immediately regardless of outcome so the burned challenge can never match again.
+        self.epoch = self.epoch.wrapping_add(1).max(1);
+        if now_unix_secs > chal.expiry_unix_secs {
+            return Err(CowrieError::AuthMacMismatch);
+        }
+        if !ct_eq_16(&token.nonce, &chal.nonce) {
+            return Err(CowrieError::AuthMacMismatch);
+        }
+        let recomputed_mac = Self::compute_binding_mac(
+            &self.secret,
+            chal.epoch,
+            chal.issued_at_unix_secs,
+            chal.expiry_unix_secs,
+            expected_tool_name,
+            expected_args_hash,
+            expected_destination,
+            expected_session_id,
+        );
+        if !ct_eq_32(&recomputed_mac, &chal.binding_mac) {
+            return Err(CowrieError::AuthMacMismatch);
+        }
+        token.verify(
+            owner_pubkey,
+            expected_target_cid,
+            expected_action,
+            expected_tool_name,
+            expected_args_hash,
+            expected_destination,
+            expected_session_id,
+            now_unix_secs,
+            max_ttl_secs,
+        )
+    }
+}

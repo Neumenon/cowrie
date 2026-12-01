@@ -743,7 +743,7 @@ pub fn project_virtual_atlas(frame_bytes: &[u8], frame: &DecodedFrame, max_chars
                     let head = sanitize_r2_fences(truncate_utf8_chars(&head_joined, 220));
                     lines.push(format!("  /{}: str[{}B, {} lines]", safe_k, s.len(), n_lines));
                     lines.push(format!("    head: {}", head));
-                    if n_lines > 4 {
+                    if n_lines > 4 && !untrusted {
                         let tail_joined = ls[n_lines - 2..].join(" | ");
                         let tail = sanitize_r2_fences(truncate_utf8_chars(&tail_joined, 180));
                         lines.push(format!("    tail: {}", tail));
@@ -785,6 +785,10 @@ pub fn project_virtual_atlas(frame_bytes: &[u8], frame: &DecodedFrame, max_chars
                         lines.push(format!("  /{}: Array[{}]", safe_k, items.len()));
                     }
                     recipes.push(format!(
+                        "grep: {{\"tool\":\"cowrie_get\",\"args\":{{\"handle\":\"{}\",\"pointer\":\"/{}\",\"grep\":\"<keyword>\"}}}}",
+                        handle, safe_k
+                    ));
+                    recipes.push(format!(
                         "item: {{\"tool\":\"cowrie_get\",\"args\":{{\"handle\":\"{}\",\"pointer\":\"/{}/<idx>\"}}}}",
                         handle, safe_k
                     ));
@@ -801,8 +805,9 @@ pub fn project_virtual_atlas(frame_bytes: &[u8], frame: &DecodedFrame, max_chars
         lines.push(format!("  /: {}", truncate_utf8_chars(&j, 300)));
     }
 
-    if let Some(first_recipe) = recipes.first() {
-        lines.push(format!("  fetch_examples: {}", first_recipe));
+    if !recipes.is_empty() {
+        let shown: Vec<&str> = recipes.iter().take(2).map(|s| s.as_str()).collect();
+        lines.push(format!("  fetch_examples: {}", shown.join(" | ")));
     }
 
     let joined = lines.join("\n");
@@ -853,10 +858,10 @@ pub fn query_frame_slice(
             let mut scalars: Vec<(String, Value)> = Vec::new();
             let mut nested_keys: Vec<String> = Vec::new();
             for (k, v) in entries {
-                if matches!(v, Value::Array(_) | Value::Map(_)) {
-                    nested_keys.push(k.clone());
-                } else {
-                    scalars.push((k.clone(), v.clone()));
+                match v {
+                    Value::Array(_) | Value::Map(_) => nested_keys.push(k.clone()),
+                    Value::Str(s) if s.len() > 512 => nested_keys.push(k.clone()),
+                    _ => scalars.push((k.clone(), v.clone())),
                 }
             }
             let slim_j = value_to_compact_json(&Value::Map(scalars));
@@ -982,11 +987,18 @@ pub fn query_frame_slice(
                         if ms < last_end {
                             continue;
                         }
-                        let mut s0 = ms.saturating_sub(160);
+                        let mut s0 = ms.saturating_sub(360);
+                        // Snap to enclosing JSON object boundary '{' when nearby so canonical sorted keys are never chopped off.
+                        if let Some(rel) = hay[s0..ms].rfind('{') {
+                            s0 += rel;
+                        }
                         while s0 > 0 && !hay.is_char_boundary(s0) {
                             s0 -= 1;
                         }
-                        let mut e0 = (me + 220).min(hay.len());
+                        let mut e0 = (me + 360).min(hay.len());
+                        if let Some(rel) = hay[me..e0].find('}') {
+                            e0 = (me + rel + 1).min(hay.len());
+                        }
                         while e0 < hay.len() && !hay.is_char_boundary(e0) {
                             e0 += 1;
                         }

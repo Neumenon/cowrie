@@ -288,8 +288,9 @@ impl WalStore {
         let ver = u32::from_le_bytes(raw[4..8].try_into().unwrap());
         let (mut prev_hash, mut seq_exp) = match ver {
             1 => {
+                // [FINDING-06] Corrupted genesis digest prefix is a hash-chain integrity error, not UnsupportedVer.
                 if raw[8..32] != genesis_v1[0..24] {
-                    return Err(CowrieError::UnsupportedVer);
+                    return Err(CowrieError::RootMismatch);
                 }
                 (genesis_v1, 0u64)
             }
@@ -297,7 +298,7 @@ impl WalStore {
                 let bseq = u64::from_le_bytes(raw[8..16].try_into().unwrap());
                 let g2 = wal_genesis_v2(bseq);
                 if raw[16..32] != g2[0..16] {
-                    return Err(CowrieError::UnsupportedVer);
+                    return Err(CowrieError::RootMismatch);
                 }
                 (g2, bseq)
             }
@@ -489,6 +490,37 @@ impl WalStore {
 
     pub fn head_hash(&self) -> [u8; 32] {
         self.head_hash
+    }
+
+    pub fn next_seq(&self) -> u64 {
+        self.next_seq
+    }
+
+    pub fn entries(&self) -> &[WalEntry] {
+        &self.entries
+    }
+
+    /// [FINDING-05] Open a WAL with an externally anchored monotonic `min_next_seq` (and optional
+    /// exact head hash when `next_seq == min_next_seq`), failing closed on silent trailing rollback
+    /// or log fork at clean record boundaries.
+    pub fn open_anchored(
+        path: &Path,
+        recover_torn_tail: bool,
+        min_next_seq: u64,
+        expected_head_hash_if_exact: Option<[u8; 32]>,
+    ) -> Result<Self, CowrieError> {
+        let wal = Self::open(path, recover_torn_tail)?;
+        if wal.next_seq < min_next_seq {
+            return Err(CowrieError::RootMismatch);
+        }
+        if wal.next_seq == min_next_seq {
+            if let Some(expected_hash) = expected_head_hash_if_exact {
+                if wal.head_hash != expected_hash {
+                    return Err(CowrieError::RootMismatch);
+                }
+            }
+        }
+        Ok(wal)
     }
 
     /// Return all live (non-tombstoned) canonical frames in `O(N)` via sequential log replay:

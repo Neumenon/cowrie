@@ -1,0 +1,68 @@
+{
+  "experiment": "REFRAME-PART5-MULTIGPU-MULTINODE-PROBE",
+  "date": "2026-11-29T13:24:00-0600",
+  "profile": "Profile C (Cloud Multi-GPU / Multi-Node Infrastructure Availability Probe — Updated with Part 6 GCP Correction)",
+  "replica_count": 1,
+  "baseline": "Live verification of 2x-GPU single-node (vLLM TP=2) and multi-node cluster allocatability across configured cloud providers",
+  "overall_status": "BLOCKED_FOR_TP2_1X_H100_VALIDATED_ON_GCP",
+  "providers": [
+    {
+      "provider": "Google Cloud Platform (GCP — project gen-lang-client-0621834582)",
+      "tried": [
+        "Initial Part 5 probe (11:29 CST) found 0/19 projects with compute.googleapis.com enabled (HTTP 403).",
+        "Post-probe correction (13:24 CST): enabled compute.googleapis.com on gen-lang-client-0621834582 using owner's existing credentials.",
+        "Approved PREEMPTIBLE-NVIDIA-H100-GPUS-per-project-region (us-central1) -> 1 and GPUS-ALL-REGIONS-per-project -> 1.",
+        "Provisioned, booted, and validated VM cowrie-h100: NVIDIA H100 80GB HBM3, driver 580.178.04, PyTorch 2.9.1+cu129, CUDA available; VM now STOPPED (TERMINATED, boot disk kept) to avoid idle cost.",
+        "Requested quota increase: H100 -> 2 and 2x L4 -> both DENIED ('Quota request denied', auto-approval cap)."
+      ],
+      "gpu_per_session": 1,
+      "single_gpu_validated": "cowrie-h100 (NVIDIA H100 80GB HBM3, driver 580.178.04, PyTorch 2.9.1+cu129, CUDA OK; STOPPED/TERMINATED)",
+      "status": "BLOCKED_AT_2GPU_QUOTA (1x H100 READY)",
+      "exact_error_or_refusal": "compute.googleapis.com is ENABLED and 1x preemptible H100 80GB HBM3 is validated on cowrie-h100; however raising PREEMPTIBLE-NVIDIA-H100-GPUS to 2 and requesting 2x L4 both returned 'Quota request denied' (auto-approval cap = 1 GPU).",
+      "what_must_change": "Human quota review & approval in GCP Console (IAM & Admin -> Quotas) for GPUS-ALL-REGIONS >= 2 and PREEMPTIBLE-NVIDIA-H100-GPUS (or NVIDIA_L4_GPUS) >= 2 in us-central1 (or billing-approved multi-GPU region).",
+      "first_experiment_when_unblocked": "Provision 1x a3-highgpu-2g (2x H100 80GB NVLink) or 2x g2-standard/a3 nodes with local NVMe RAID-0: run vLLM 0.34.0 tensor_parallel_size=2 with CowrieKVConnectorV1 V4 on Llama-3.3-70B-Instruct BF16 (140 GB) and GLM-4.5-Air (110.5B MoE) at 32K/64K/128K verifying per-rank tp0/tp1 StatePage shards, _all_ranks_ready barrier, 64/64 greedy parity across OS restart, and R* < 1."
+    },
+    {
+      "provider": "Google Colab (colabcli --auth=adc)",
+      "tried": [
+        "colab new -h",
+        "Inspected colab_cli/client.py accelerator assignment API (/tun/m/assign)",
+        "Probed H100 allocation (Part 2: timed out / 503)",
+        "Allocated G4 (RTX PRO 6000 Blackwell 94.97 GiB) -> confirmed nvidia-smi -L shows 1 GPU only"
+      ],
+      "gpu_per_session": 1,
+      "status": "BLOCKED",
+      "exact_error_or_refusal": "colab new CLI and /tun/m/assign only expose single-accelerator variants (T4, L4, G4, A100, H100) with no gpu_count/multi-GPU shape parameter; separate Colab VMs lack private VPC/RDMA networking for NCCL/Ray TP=2.",
+      "what_must_change": "Multi-GPU VM provider (2x/4x/8x GPU node with NVLink/PCIe interconnect, e.g., GCP once quota >= 2 is human-approved) rather than single-accelerator Colab runtimes.",
+      "first_experiment_when_unblocked": "vLLM tensor_parallel_size=2 on 2x H100/Blackwell with Llama-3.3-70B-Instruct BF16 (140 GB) and Qwen3-235B-A22B-FP8 at 32K–128K."
+    },
+    {
+      "provider": "DigitalOcean",
+      "tried": [
+        "Checked PATH & filesystem for doctl binary",
+        "Checked session environment and ~/.config/doctl for DIGITALOCEAN_ACCESS_TOKEN / DO_API_TOKEN"
+      ],
+      "gpu_per_session": 0,
+      "status": "BLOCKED",
+      "exact_error_or_refusal": "doctl CLI not installed and no DigitalOcean API token present in session environment (account GPU droplet quota = 1 GPU, preventing 2-GPU TP=2 or 2-node GPU testing even when authenticated).",
+      "what_must_change": "Install/authenticate doctl and request DigitalOcean GPU droplet quota increase from 1 -> >=2 with VPC private networking enabled.",
+      "first_experiment_when_unblocked": "2-node GPU droplet test over DO VPC + shared high-throughput storage: Node A stores 64K Cowrie StatePage, Node B cold-restores and verifies 64/64 greedy parity + cross-node TTFT/E2E speedup."
+    },
+    {
+      "provider": "Local Workstation (RTX 3090 24 GB)",
+      "tried": [
+        "nvidia-smi --query-gpu=name,memory.total --format=csv"
+      ],
+      "gpu_per_session": 1,
+      "status": "BLOCKED_FOR_TP2_SINGLE_GPU_ONLY",
+      "exact_error_or_refusal": "Physical host contains 1x NVIDIA GeForce RTX 3090 (24 GiB). Cannot run multi-GPU tensor_parallel_size=2 without faking.",
+      "what_must_change": "Second physical GPU or cloud 2x-GPU host.",
+      "first_experiment_when_unblocked": "N/A (Profile E Edge target is single-GPU workstation by design)."
+    }
+  ],
+  "vllm_tp2_experiment": {
+    "status": "BLOCKED_PENDING_HUMAN_QUOTA_REVIEW",
+    "reason": "GCP Compute API is now ENABLED on gen-lang-client-0621834582 and 1x H100 80GB HBM3 (cowrie-h100) is validated & stopped, but raising GCP quota to 2x H100 or 2x L4 returned 'Quota request denied' (auto-approval cap). Colab is 1 GPU/VM max with no VPC; DigitalOcean has quota=1 and no token in env; local host has 1x RTX 3090. Refused to fake TP=2 on 1 GPU.",
+    "first_experiment_when_unblocked": "On GCP 2x H100 (a3-highgpu-2g) once human console review approves quota >= 2: run vLLM 0.34.0 TP=2 with CowrieKVConnectorV1 V4 on Llama-3.3-70B-Instruct BF16 (140 GB) and GLM-4.5-Air (110.5B MoE) at 32K/64K/128K verifying per-rank tp0/tp1 StatePage shards, _all_ranks_ready synchronization, 64/64 greedy parity across OS restart, and R* < 1 on local NVMe RAID-0."
+  }
+}

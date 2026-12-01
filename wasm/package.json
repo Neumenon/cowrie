@@ -1,7 +1,7 @@
 {
   "name": "cowrie-ai",
-  "version": "1.2.0",
-  "description": "Zero-dependency MCP virtualization & taint proxy (`npx cowrie-ai mcp-proxy --virtualize`), CLI, and WebAssembly SDK for Cowrie v1.2.",
+  "version": "1.3.0",
+  "description": "Zero-dependency Capability V2 MCP provenance & virtualization proxy (`npx cowrie-ai mcp-proxy`), CLI, and WebAssembly SDK for Cowrie v1.3.",
   "license": "Apache-2.0",
   "type": "module",
   "main": "./cowrie.mjs",
@@ -39,7 +39,8 @@
     "llm",
     "wasm",
     "security",
-    "prompt-injection",
+    "provenance",
+    "capability-tokens",
     "ed25519"
   ],
   "repository": {

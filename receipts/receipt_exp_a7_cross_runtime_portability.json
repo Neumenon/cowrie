@@ -1,0 +1,146 @@
+{
+  "experiment": "EXP-A7",
+  "claim": "Cross-runtime portability (what IS portable vs what is NOT portable across Rust/C/Python/WASM/llama.cpp/vLLM/Eureka)",
+  "date": "2026-11-28",
+  "portable_layers": {
+    "plane_a_canonical_cowr_and_cid": "PORTABLE (100% byte-identical across Rust CLI, Python C-ABI, Node WASM, pure-Python oracle)",
+    "plane_b_lenses_r0_r1_r2_r2compact_virtual_atlas": "PORTABLE (100% string-identical across Rust CLI, Python C-ABI, Node WASM)",
+    "plane_d_ed25519_tokens_and_merkle": "PORTABLE (Python C-ABI signature verified by Node WASM)",
+    "all_plane_abd_checks_passed": true
+  },
+  "non_portable_layers": {
+    "plane_c_cwsp_kv_ssm_statepages": "NOT PORTABLE ACROSS ENGINES \u2014 intentionally engine-scoped and fail-closed (`ERR_RUNTIME_MISMATCH = 31`).",
+    "structural_reasons_kv_cannot_cross_engines": [
+      "1. Incompatible binary state layouts: llama.cpp serializes an opaque GGML stream via `llama_state_seq_get_data` (combining GQA KV blocks + DeltaNet SSM buffers); vLLM `CowrieKVConnectorV1` packs `(n_layers, n_tokens, ...)` paged BF16/FP16/MLA tensors (layout_ver=3); Eureka uses its own engine tensor layout.",
+      "2. Incompatible quantization block formats: GGML `Q4_0`/`Q8_0` (32-element block + scale) vs vLLM unblocked `BF16`/`FP16`/`FP8`.",
+      "3. Incompatible model fingerprints & token/KV metadata: GGUF single-file 64-stride SHA vs HuggingFace safetensors directory / config hash; different RoPE/attention precision.",
+      "4. Even within vLLM 0.34 alone, hybrid architectures (`Qwen3.6-27B-FP8`, `Qwen3.8-27B-FP8` MambaSpec, `Inkling-2-Mini` conv_state+SWA) currently fail closed at `VLLM_LAYOUT_VER=3` while `llama.cpp` supports Qwen3.5 GGUF hybrid StatePages."
+    ],
+    "all_cross_runtime_opens_refused_with_ERR_RUNTIME_MISMATCH": true
+  },
+  "plane_abd_results": [
+    {
+      "payload": "shuffled_nested",
+      "cid_hex": "1220db7c3678b15333d5391e0ed09e49627a41a7c68d11bce2a0812a483983d8c667",
+      "handle": "@ppcdgtrlil",
+      "frame_bytes": 51,
+      "python_c_abi_vs_rust_cli_frame_exact": true,
+      "python_c_abi_vs_rust_cli_r2_exact": true,
+      "python_c_abi_vs_rust_cli_r2_compact_exact": true,
+      "pure_python_oracle_exact": true,
+      "node_wasm": {
+        "available": true,
+        "frame_byte_exact": true,
+        "cid_exact": true,
+        "handle_exact": true,
+        "r2_exact": true,
+        "r2_compact_exact": true,
+        "atlas_exact": true
+      }
+    },
+    {
+      "payload": "tabular_hoist",
+      "cid_hex": "1220dd0c2ca570569c579cb86078a30e7ff9ea5b1a34c1396ece4699afa36eeb4e50",
+      "handle": "@tkqauccyay",
+      "frame_bytes": 139,
+      "python_c_abi_vs_rust_cli_frame_exact": true,
+      "python_c_abi_vs_rust_cli_r2_exact": true,
+      "python_c_abi_vs_rust_cli_r2_compact_exact": true,
+      "pure_python_oracle_exact": true,
+      "node_wasm": {
+        "available": true,
+        "frame_byte_exact": true,
+        "cid_exact": true,
+        "handle_exact": true,
+        "r2_exact": true,
+        "r2_compact_exact": true,
+        "atlas_exact": true
+      }
+    },
+    {
+      "payload": "untrusted_fence",
+      "cid_hex": "1220c3f5dd719a9e1136f9b02123ed709119f62801452335b4324d33ff0f701933fb",
+      "handle": "@ezccfwmchk",
+      "frame_bytes": 63,
+      "python_c_abi_vs_rust_cli_frame_exact": true,
+      "python_c_abi_vs_rust_cli_r2_exact": true,
+      "python_c_abi_vs_rust_cli_r2_compact_exact": true,
+      "pure_python_oracle_exact": true,
+      "node_wasm": {
+        "available": true,
+        "frame_byte_exact": true,
+        "cid_exact": true,
+        "handle_exact": true,
+        "r2_exact": true,
+        "r2_compact_exact": true,
+        "atlas_exact": true
+      }
+    },
+    {
+      "payload": "float_neg_zero",
+      "cid_hex": "1220c3bc24a779a4305baae533ee3641a73db38411a4d66a7d7ec70e919cdc08e9ad",
+      "handle": "@xebnfvlrwh",
+      "frame_bytes": 40,
+      "python_c_abi_vs_rust_cli_frame_exact": true,
+      "python_c_abi_vs_rust_cli_r2_exact": true,
+      "python_c_abi_vs_rust_cli_r2_compact_exact": true,
+      "pure_python_oracle_exact": true,
+      "node_wasm": {
+        "available": true,
+        "frame_byte_exact": true,
+        "cid_exact": true,
+        "handle_exact": true,
+        "r2_exact": true,
+        "r2_compact_exact": true,
+        "atlas_exact": true
+      }
+    }
+  ],
+  "ed25519_cross_runtime": {
+    "python_signed_wasm_verified": true
+  },
+  "cwsp_cross_runtime_matrix": [
+    {
+      "pair": "llama.cpp -> vllm-v1",
+      "accepted": false,
+      "error": "ERR_RUNTIME_MISMATCH",
+      "rc": 31
+    },
+    {
+      "pair": "vllm-v1 -> llama.cpp",
+      "accepted": false,
+      "error": "ERR_RUNTIME_MISMATCH",
+      "rc": 31
+    },
+    {
+      "pair": "llama.cpp -> eureka-llm",
+      "accepted": false,
+      "error": "ERR_RUNTIME_MISMATCH",
+      "rc": 31
+    },
+    {
+      "pair": "eureka-llm -> vllm-v1",
+      "accepted": false,
+      "error": "ERR_RUNTIME_MISMATCH",
+      "rc": 31
+    },
+    {
+      "pair": "llama.cpp -> llama.cpp (same runtime control)",
+      "accepted": true,
+      "error": "OK",
+      "rc": 0
+    },
+    {
+      "pair": "vllm-v1 -> vllm-v1 (same runtime control)",
+      "accepted": true,
+      "error": "OK",
+      "rc": 0
+    },
+    {
+      "pair": "llama.cpp -> omitted runtime_id='' (caller omits guard)",
+      "accepted": true,
+      "error": "OK",
+      "rc": 0
+    }
+  ]
+}

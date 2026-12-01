@@ -96,8 +96,10 @@ def test_langgraph_connector() -> None:
         assert len(tools) == 3  # web_search, run_shell, cowrie_get
         w_search, w_shell, w_get = tools
 
-        # Clean shell works before taint
+        # Clean shell works before taint; in v1.3 non-allowlisted tool output taints the session by default
         assert "ran:uptime" in w_shell("uptime")
+        assert guard.is_tainted
+        guard.reset_taint()
 
         # Oversized web_search virtualizes + taints
         atlas = w_search("q42")
@@ -118,12 +120,31 @@ def test_langgraph_connector() -> None:
             blocked = True
         assert blocked
 
-        # Signed Ed25519 declassification unblocks exact CID+action
-        expiry = int(time.time()) + 300
+        # Signed Capability V2 declassification unblocks exact CID+tool+args once; V1 & replay rejected!
+        now_u = int(time.time())
+        expiry = now_u + 180
         cid_hex = guard.tainted_cids[0]
-        sig = cowrie.sign_declassification(seed, bytes.fromhex(cid_hex), "shell_exec", expiry)
-        ok_out = w_shell("echo ok", _cowrie_declassify=[{"cid": cid_hex, "expiry": expiry, "sig": sig.hex()}])
+        v1_sig = cowrie.sign_declassification(seed, bytes.fromhex(cid_hex), "shell_exec", expiry)
+        v1_blocked = False
+        try:
+            w_shell("echo ok", _cowrie_declassify=[{"cid": cid_hex, "expiry": expiry, "sig": v1_sig.hex()}])
+        except CowrieTaintBlockedError:
+            v1_blocked = True
+        assert v1_blocked, "V1 token downgrade must be rejected!"
+
+        v2_tok = cowrie.sign_capability_v2(
+            seed, bytes.fromhex(cid_hex), "shell_exec", "run_shell",
+            {"args": ["echo ok"]}, guard.destination, guard.session_id, now_u, expiry,
+        )
+        ok_out = w_shell("echo ok", _cowrie_declassify=[v2_tok])
         assert "ran:echo ok" in ok_out
+        # Replay of the exact same V2 token MUST be blocked!
+        replay_blocked = False
+        try:
+            w_shell("echo ok", _cowrie_declassify=[v2_tok])
+        except CowrieTaintBlockedError:
+            replay_blocked = True
+        assert replay_blocked, "Replayed V2 capability token must be rejected!"
 
         # ToolNode middleware path (`wrap_tool_call`)
         class FakeMsg:
@@ -225,13 +246,17 @@ def test_openai_agents_connector() -> None:
         blocked = True
     assert blocked
 
-    expiry = int(time.time()) + 300
+    now_u = int(time.time())
+    expiry = now_u + 180
     cid_hex = guard.tainted_cids[0]
-    sig = cowrie.sign_declassification(seed, bytes.fromhex(cid_hex), "shell_exec", expiry)
+    v2_tok = cowrie.sign_capability_v2(
+        seed, bytes.fromhex(cid_hex), "shell_exec", "run_shell",
+        {"cmd": "id"}, guard.destination, guard.session_id, now_u, expiry,
+    )
     out = asyncio.run(
         by_name["run_shell"].on_invoke_tool(
             None,
-            json.dumps({"cmd": "id", "_cowrie_declassify": [{"cid": cid_hex, "expiry": expiry, "sig": sig.hex()}]}),
+            json.dumps({"cmd": "id", "_cowrie_declassify": [v2_tok]}),
         )
     )
     assert "shell:id" in out
@@ -300,12 +325,16 @@ def test_diffusers_and_comfyui_connectors() -> None:
         pk = cowrie.ed25519_pubkey(seed)
         allowed0, gcid, reason0 = gate_node.check_gate('{"url":"http://x"}', "untrusted_ext", "net_exfil")
         assert not allowed0 and reason0 == "ERR_TAINTED_EXECUTION_BLOCKED"
-        exp = int(time.time()) + 300
-        sig = cowrie.sign_declassification(seed, bytes.fromhex(gcid), "net_exfil", exp)
-        allowed1, _, reason1 = gate_node.check_gate(
-            '{"url":"http://x"}', "untrusted_ext", "net_exfil", pk.hex(), sig.hex(), exp
+        now_u = int(time.time())
+        exp = now_u + 180
+        v2_tok = cowrie.sign_capability_v2(
+            seed, bytes.fromhex(gcid), "net_exfil", "comfyui_node",
+            '{"url":"http://x"}', "local-comfyui", "default", now_u, exp,
         )
-        assert allowed1 and reason1 == "ALLOWED_ED25519_DECLASSIFIED"
+        allowed1, _, reason1 = gate_node.check_gate(
+            '{"url":"http://x"}', "untrusted_ext", "net_exfil", pk.hex(), json.dumps(v2_tok)
+        )
+        assert allowed1 and reason1 == "ALLOWED_CAP_V2"
 
         lens_node = CowriePromptLens()
         ltext, lhandle = lens_node.project('{"k":1,"v":"hi"}', "r2-compact", "verified_tool")
@@ -333,7 +362,7 @@ def test_native_and_wasm_mcp_proxy_cli() -> None:
     # --version / --help exit 0
     for cmd in ([str(native_bin), "--version"], ["node", str(wasm_cli), "--wasm", "--version"]):
         r = subprocess.run(cmd, capture_output=True, text=True, check=True)
-        assert "cowrie 1.2.0" in r.stdout
+        assert "cowrie 1.3.0" in r.stdout
 
     # mcp-config outputs valid JSON for cursor & CLI for claude-code
     r_cfg = subprocess.run(

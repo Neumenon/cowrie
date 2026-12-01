@@ -7,6 +7,11 @@ on:
 
 env:
   CARGO_TARGET_DIR: /tmp/cowrie-cargo-target
+  # The Bend kernel artifact is committed at harness/kernel/ with provenance
+  # (PROVENANCE.json) and verified nightly by `make kernel-verify`, which
+  # recompiles from formal/CowrieKernel.bend and compares sha256. The PR gate
+  # runs all four oracles against the committed artifact.
+  HARNESS_ORACLES: rust,py,wasm,bend
 
 jobs:
   verify:
@@ -29,7 +34,12 @@ jobs:
       - name: WebAssembly build & Node test suite
         run: make wasm
       - name: Ecosystem connectors, Cloudflare Workers & adversarial/legacy suites
-        run: make connectors && make adversarial
+        run: make connectors && make adversarial-legacy
+      - name: Security V2 adversarial suite, vLLM Profile E/C unit gates & offline verify-bundle tests
+        run: |
+          COWRIE_LIB_PATH=/tmp/cowrie-cargo-target/release/libcowrie_core.so python3 tests/test_security_v1_3_adversarial.py
+          COWRIE_LIB_PATH=/tmp/cowrie-cargo-target/release/libcowrie_core.so python3 tests/test_vllm_kv_connector_unit.py
+          COWRIE_LIB_PATH=/tmp/cowrie-cargo-target/release/libcowrie_core.so python3 tests/test_evidence_bundle.py
       - name: Build & smoke-test self-contained Python wheel
         run: |
           python3 -m pip install --upgrade setuptools wheel
@@ -37,4 +47,44 @@ jobs:
           python3 -m venv /tmp/wheel-venv
           /tmp/wheel-venv/bin/pip install /tmp/cowrie-dist/*.whl
           /tmp/wheel-venv/bin/cowrie --version
-          /tmp/wheel-venv/bin/python -c "import cowrie; from cowrie.integrations.langgraph import CowrieLangGraphGuard; print(cowrie.alpha_handle(cowrie.verify_frame(cowrie.encode_json({'ok':1}))['cid']))"
+          /tmp/wheel-venv/bin/python -c "import cowrie; from cowrie import evidence, profiles; from cowrie.integrations.langgraph import CowrieLangGraphGuard; print(cowrie.__version__, cowrie.alpha_handle(cowrie.verify_frame(cowrie.encode_json({'ok':1}))['cid']))"
+
+  adversarial:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Cache Cargo and harness build artifacts
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo
+            harness/cowrie-harness/target
+          key: ${{ runner.os }}-cowrie-harness-${{ hashFiles('harness/**/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-cowrie-harness-
+      - name: Verify CowrieError disposition ABI freeze
+        run: make abi-check
+      - name: Build wasm32 oracle artifact
+        run: RUSTFLAGS="-C strip=symbols" cargo build -p cowrie-core --target wasm32-unknown-unknown --release
+      - name: Run adversarial differential harness
+        run: make adversarial
+      - name: Upload harness triage artifacts on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: adversarial-harness-triage
+          path: |
+            harness/
+            !harness/cowrie-harness/target
+          if-no-files-found: warn
+          retention-days: 14

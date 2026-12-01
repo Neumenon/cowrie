@@ -1,6 +1,6 @@
 {
   "suite": "cowrie_v1_2_formal_bend_verification",
-  "date": "2026-11-28",
+  "date": "2026-12-01",
   "toolchain": "Bend 2.0.35 (`--verdict` Lean-proven BendTT kernel + `.mjs` codegen)",
   "file_hashes_sha256": {
     "SPEC.bend": "ecf430c2c7ef967c03ed59ab3161dd1fce8fd1f5c2879f1f204326dac9733228",
@@ -11,8 +11,8 @@
   "stage1_bendtt_kernel_verdict": {
     "status": "ALL PROOFS CHECK",
     "trials": 5,
-    "median_ms": 467.19,
-    "min_ms": 458.73
+    "median_ms": 564.06,
+    "min_ms": 505.11
   },
   "stage2_bendtt_coverage_and_hygiene": {
     "status": "PASS",

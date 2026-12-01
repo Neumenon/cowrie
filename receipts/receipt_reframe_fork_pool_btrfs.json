@@ -1,0 +1,57 @@
+{
+  "experiment": "REFRAME-W1-FORK-POOL",
+  "date": "2026-11-29T09:52:56-0600",
+  "host": "fedora",
+  "cpu_count": 16,
+  "filesystem": "btrfs (/home/omen)",
+  "engine": "libcowrie_core.so (Rust SHA-NI parallel Merkle WorkerPool)",
+  "baseline": "COWRIE_FORK_POOL_REINIT=0 (legacy single-threaded post-fork fallback)",
+  "sample": "3 geometries (151-225 MB), median of 3 warm runs per arm + 32-task concurrent fork stress",
+  "results": [
+    {
+      "geometry": "llama31_8b_4k",
+      "state_bytes": 158334976,
+      "parent_warm_median_ms": 9.292,
+      "fork_legacy_off_median_ms": 78.436,
+      "fork_reinit_on_median_ms": 12.331,
+      "fork_reinit_on_first_ms": 13.408,
+      "legacy_cliff_vs_parent_x": 8.44,
+      "fixed_ratio_vs_parent_x": 1.33,
+      "speedup_on_vs_off_x": 6.36,
+      "merkle_parity_off": true,
+      "merkle_parity_on": true
+    },
+    {
+      "geometry": "qwen35_9b_4k",
+      "state_bytes": 188743680,
+      "parent_warm_median_ms": 9.872,
+      "fork_legacy_off_median_ms": 87.933,
+      "fork_reinit_on_median_ms": 13.43,
+      "fork_reinit_on_first_ms": 13.974,
+      "legacy_cliff_vs_parent_x": 8.91,
+      "fixed_ratio_vs_parent_x": 1.36,
+      "speedup_on_vs_off_x": 6.55,
+      "merkle_parity_off": true,
+      "merkle_parity_on": true
+    },
+    {
+      "geometry": "glm47_mla_4k",
+      "state_bytes": 225247232,
+      "parent_warm_median_ms": 12.676,
+      "fork_legacy_off_median_ms": 102.024,
+      "fork_reinit_on_median_ms": 15.721,
+      "fork_reinit_on_first_ms": 17.597,
+      "legacy_cliff_vs_parent_x": 8.05,
+      "fixed_ratio_vs_parent_x": 1.24,
+      "speedup_on_vs_off_x": 6.49,
+      "merkle_parity_off": true,
+      "merkle_parity_on": true
+    }
+  ],
+  "concurrent_fork_stress": {
+    "tasks": 32,
+    "passed": 32,
+    "wall_ms": 31.42
+  },
+  "verdict": "FAIL"
+}

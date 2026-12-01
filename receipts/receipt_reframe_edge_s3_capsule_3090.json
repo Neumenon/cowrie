@@ -1,0 +1,153 @@
+{
+  "experiment": "REFRAME-PART4-EDGE-S3-CAPSULE",
+  "date": "2026-11-29T11:06:28-0600",
+  "profile": "Profile E (Edge / Local Workstation, RTX 3090 24 GB)",
+  "engine": "Eureka / prism-llama.cpp + libcowrie_core.so (post-F8)",
+  "big_chewer": {
+    "32k": {
+      "model": "Qwen3.5-9B-Q4_K_M.gguf",
+      "prompt_tokens": 31679,
+      "acc": "6/6",
+      "acc_pct": 100.0,
+      "chew_or_cold_ms": 10691.4,
+      "mean_cached_query_ms": 2005.6
+    },
+    "64k": {
+      "model": "Qwen3.5-9B-Q4_K_M.gguf",
+      "prompt_tokens": 63041,
+      "acc": "6/6",
+      "acc_pct": 100.0,
+      "chew_or_cold_ms": 21738.6,
+      "mean_cached_query_ms": 3776.1
+    }
+  },
+  "capsules_meta": {
+    "32k": {
+      "cap_frame_bytes": 2089,
+      "chew_total_ms": 10691.4,
+      "chew_prompt_tok": 31679
+    },
+    "64k": {
+      "cap_frame_bytes": 2036,
+      "chew_total_ms": 21738.6,
+      "chew_prompt_tok": 63041
+    }
+  },
+  "cross_family_small_workers": [
+    {
+      "worker": "Qwen2.5-1.5B-Instruct (Dense GQA)",
+      "by_context": {
+        "32k": {
+          "direct_raw": {
+            "status": "OK",
+            "acc": "6/6",
+            "acc_pct": 100.0,
+            "first_cold_ms": 3533.6,
+            "mean_cached_query_ms": 100.3
+          },
+          "s3_capsule": {
+            "acc": "6/6",
+            "acc_pct": 100.0,
+            "first_cap_ms": 148.0,
+            "mean_cached_query_ms": 65.5,
+            "cap_frame_bytes": 2089
+          },
+          "acc_lift_pp": 0.0
+        },
+        "64k": {
+          "direct_raw": {
+            "status": "EXCEEDS_SMALL_NATIVE_CTX",
+            "acc": "0/6 (0.0%)",
+            "acc_pct": 0.0
+          },
+          "s3_capsule": {
+            "acc": "6/6",
+            "acc_pct": 100.0,
+            "first_cap_ms": 121.4,
+            "mean_cached_query_ms": 64.2,
+            "cap_frame_bytes": 2036
+          },
+          "acc_lift_pp": 100.0
+        }
+      }
+    },
+    {
+      "worker": "LFM2.5-2.6B (Hybrid Conv+Attn)",
+      "by_context": {
+        "32k": {
+          "direct_raw": {
+            "status": "OK",
+            "acc": "2/6",
+            "acc_pct": 33.3,
+            "first_cold_ms": 2658.3,
+            "mean_cached_query_ms": 576.1
+          },
+          "s3_capsule": {
+            "acc": "3/6",
+            "acc_pct": 50.0,
+            "first_cap_ms": 521.0,
+            "mean_cached_query_ms": 460.6,
+            "cap_frame_bytes": 2089
+          },
+          "acc_lift_pp": 16.7
+        },
+        "64k": {
+          "direct_raw": {
+            "status": "OK",
+            "acc": "4/6",
+            "acc_pct": 66.7,
+            "first_cold_ms": 5856.8,
+            "mean_cached_query_ms": 668.8
+          },
+          "s3_capsule": {
+            "acc": "4/6",
+            "acc_pct": 66.7,
+            "first_cap_ms": 546.1,
+            "mean_cached_query_ms": 488.6,
+            "cap_frame_bytes": 2036
+          },
+          "acc_lift_pp": -0.0
+        }
+      }
+    },
+    {
+      "worker": "Qwen3.5-0.8B (Hybrid GDN+GQA)",
+      "by_context": {
+        "32k": {
+          "direct_raw": {
+            "status": "OK",
+            "acc": "5/6",
+            "acc_pct": 83.3,
+            "first_cold_ms": 2067.7,
+            "mean_cached_query_ms": 136.8
+          },
+          "s3_capsule": {
+            "acc": "6/6",
+            "acc_pct": 100.0,
+            "first_cap_ms": 159.7,
+            "mean_cached_query_ms": 85.6,
+            "cap_frame_bytes": 2089
+          },
+          "acc_lift_pp": 16.7
+        },
+        "64k": {
+          "direct_raw": {
+            "status": "OK",
+            "acc": "4/6",
+            "acc_pct": 66.7,
+            "first_cold_ms": 4811.3,
+            "mean_cached_query_ms": 178.1
+          },
+          "s3_capsule": {
+            "acc": "6/6",
+            "acc_pct": 100.0,
+            "first_cap_ms": 138.5,
+            "mean_cached_query_ms": 87.9,
+            "cap_frame_bytes": 2036
+          },
+          "acc_lift_pp": 33.3
+        }
+      }
+    }
+  ]
+}

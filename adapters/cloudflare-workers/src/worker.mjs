@@ -19,7 +19,11 @@ import {
   createCowrieWasm,
   fromHex,
 } from "../../../wasm/cowrie.mjs";
-import { CowrieMcpMediator, DEFAULT_VIRTUALIZE_BYTES } from "../../../wasm/mcp-mediator.mjs";
+import {
+  CowrieMcpMediator,
+  DEFAULT_VIRTUALIZE_BYTES,
+  StatelessChallengeVerifier,
+} from "../../../wasm/mcp-mediator.mjs";
 
 const DO_CHUNK_BYTES = 65536; // Stay well under Cloudflare DO 128 KiB per-key value limit
 
@@ -44,12 +48,13 @@ async function instantiateCowrieWasm(wasmSource) {
   return createCowrieWasm(wasmSource);
 }
 
-function buildMediatorOptions(env) {
+function buildMediatorOptions(env, sessionId = "default", destination = "local-mcp") {
   const vBytes = Number(env?.COWRIE_VIRTUALIZE_BYTES ?? DEFAULT_VIRTUALIZE_BYTES);
   return {
     virtualizeBytes: Number.isFinite(vBytes) ? vBytes : DEFAULT_VIRTUALIZE_BYTES,
     ownerPubkeyHex: env?.COWRIE_OWNER_PUBKEY || null,
-    trustServerAnnotations: env?.COWRIE_TRUST_SERVER_ANNOTATIONS === "1",
+    sessionId: sessionId || "default",
+    destination: env?.COWRIE_DESTINATION || destination || "local-mcp",
     mode: env?.COWRIE_MODE === "observe" ? "observe" : "enforce",
     quiet: true,
   };
@@ -116,9 +121,9 @@ export function createCowrieSessionDO(wasmSource) {
       this.hydrated = false;
     }
 
-    async _ensureHydrated(cw) {
+    async _ensureHydrated(cw, sessionId, destination) {
       if (this.hydrated && this.mediator) return this.mediator;
-      const m = new CowrieMcpMediator(cw, buildMediatorOptions(this.env));
+      const m = new CowrieMcpMediator(cw, buildMediatorOptions(this.env, sessionId, destination));
       const storage = this.state?.storage;
       if (storage) {
         const savedKnown = await storage.get("cowrie:known_cids");
@@ -136,6 +141,16 @@ export function createCowrieSessionDO(wasmSource) {
               m.recordCid(cidHex, fromHex(cidHex), true);
             }
           }
+        }
+        const savedNonces = await storage.get("cowrie:spent_nonces");
+        if (Array.isArray(savedNonces)) {
+          for (const nh of savedNonces) {
+            if (typeof nh === "string" && nh.length === 32) m.spentNonces.add(nh.toLowerCase());
+          }
+        }
+        const savedToolsHash = await storage.get("cowrie:pinned_tools_hash");
+        if (typeof savedToolsHash === "string" && savedToolsHash.length === 64) {
+          m.pinnedToolsHashHex = savedToolsHash;
         }
         const savedHandles = await storage.get("cowrie:virtual_order");
         if (Array.isArray(savedHandles)) {
@@ -186,6 +201,10 @@ export function createCowrieSessionDO(wasmSource) {
         Array.from(m.knownCids.entries()).map(([cidHex, rec]) => ({ cidHex, tainted: rec.tainted }))
       );
       await storage.put("cowrie:tainted_cids", Array.from(m.taintedContextCids.keys()));
+      await storage.put("cowrie:spent_nonces", Array.from(m.spentNonces));
+      if (m.pinnedToolsHashHex) {
+        await storage.put("cowrie:pinned_tools_hash", m.pinnedToolsHashHex);
+      }
       await storage.put("cowrie:virtual_order", Array.from(m.virtualOrder));
 
       // Delete storage keys for handles evicted from the bounded ring buffer
@@ -224,8 +243,9 @@ export function createCowrieSessionDO(wasmSource) {
 
     async fetch(request) {
       const cw = await getWasm();
-      const m = await this._ensureHydrated(cw);
       const sessionId = request.headers.get("mcp-session-id") || "default";
+      const destination = new URL(request.url).origin;
+      const m = await this._ensureHydrated(cw, sessionId, destination);
       const response = await runMediatedMcpRequest(m, request, this.env, sessionId);
       await this._persistState();
       return response;
@@ -241,13 +261,20 @@ export function createCowrieSessionDO(wasmSource) {
 export function createCowrieWorker(wasmSource) {
   let cwPromise = null;
   const sessions = new Map();
+  let statelessVerifier = null;
+  const verifierSecret = new Uint8Array(32);
+  if (typeof crypto !== "undefined" && crypto.getRandomValues) {
+    crypto.getRandomValues(verifierSecret);
+  } else {
+    verifierSecret.fill(0x5a);
+  }
 
   async function getWasm() {
     if (!cwPromise) cwPromise = instantiateCowrieWasm(wasmSource);
     return cwPromise;
   }
 
-  function getMemoryMediator(cw, env, sessionId) {
+  function getMemoryMediator(cw, env, sessionId, destination) {
     const key = sessionId || "default";
     let m = sessions.get(key);
     if (!m) {
@@ -255,7 +282,7 @@ export function createCowrieWorker(wasmSource) {
         const oldest = sessions.keys().next().value;
         sessions.delete(oldest);
       }
-      m = new CowrieMcpMediator(cw, buildMediatorOptions(env));
+      m = new CowrieMcpMediator(cw, buildMediatorOptions(env, key, destination));
       sessions.set(key, m);
     }
     return m;
@@ -265,12 +292,15 @@ export function createCowrieWorker(wasmSource) {
     async fetch(request, env = {}, _ctx = undefined) {
       const url = new URL(request.url);
       const cw = await getWasm();
+      if (!statelessVerifier) {
+        statelessVerifier = new StatelessChallengeVerifier(cw, verifierSecret);
+      }
 
       if (request.method === "GET" && url.pathname === "/health") {
         return jsonResponse({
           ok: true,
           engine: "cowrie_core.wasm",
-          version: "1.2.0",
+          version: "1.3.0",
           zero_imports: true,
           durable_objects: Boolean(env?.COWRIE_MCP_SESSION),
         });
@@ -321,19 +351,46 @@ export function createCowrieWorker(wasmSource) {
         }
       }
 
+      if (request.method === "POST" && url.pathname === "/v1/declassify/challenge") {
+        try {
+          const body = await request.json();
+          const now = body.now_unix ?? Math.floor(Date.now() / 1000);
+          const chal = statelessVerifier.issueChallenge(
+            body.tool,
+            body.args ?? {},
+            body.destination || url.origin,
+            body.session_id || "default",
+            now,
+            body.ttl_secs ?? 60
+          );
+          return jsonResponse({ ok: true, challenge: chal });
+        } catch (err) {
+          return jsonResponse({ ok: false, error: err.message }, 400);
+        }
+      }
+
       if (request.method === "POST" && url.pathname === "/v1/declassify/verify") {
         try {
           const body = await request.json();
+          const token = body.token || body;
+          if (!token || token.version !== 2) {
+            return jsonResponse({ ok: false, valid: false, error: "ERR_V1_DOWNGRADE_REJECTED" }, 400);
+          }
           const pkHex = body.pubkey || env?.COWRIE_OWNER_PUBKEY || "";
           const now = body.now_unix ?? Math.floor(Date.now() / 1000);
-          const valid = cw.verifyDeclassification(
-            fromHex(pkHex),
-            fromHex(body.cid),
-            body.action,
-            BigInt(body.expiry),
-            fromHex(body.sig),
-            BigInt(now)
-          );
+          const opts = {
+            expectedTargetCid34: fromHex(body.expected_cid || token.cid),
+            expectedAction: body.expected_action || token.action,
+            expectedToolName: body.expected_tool || token.tool,
+            expectedArgs: body.expected_args ?? {},
+            expectedDestination: body.expected_destination || token.destination,
+            expectedSessionId: body.expected_session_id || token.session_id,
+            nowUnixSecs: now,
+            maxTtlSecs: body.max_ttl_secs ?? 300,
+          };
+          const valid = body.use_challenge === false
+            ? cw.verifyCapabilityV2(fromHex(pkHex), token, opts)
+            : statelessVerifier.verifyAndConsume(fromHex(pkHex), token, opts);
           return jsonResponse({ ok: true, valid });
         } catch (err) {
           return jsonResponse({ ok: false, valid: false, error: err.message }, 400);
@@ -347,7 +404,7 @@ export function createCowrieWorker(wasmSource) {
           const stub = env.COWRIE_MCP_SESSION.get(doId);
           return stub.fetch(request);
         }
-        const mediator = getMemoryMediator(cw, env, sessionId);
+        const mediator = getMemoryMediator(cw, env, sessionId, url.origin);
         return runMediatedMcpRequest(mediator, request, env, sessionId);
       }
 

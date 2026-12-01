@@ -189,20 +189,47 @@ def main():
             ) as mpv:
                 assert mpv.buffer.readonly is True
             expect_err(
-                lambda: cowrie.verify_statepage_file(str(sp_file), expected_model_sha=fp_a, expected_doc_cid="c" * 64),
+                lambda: cowrie.verify_statepage_file(
+                    str(sp_file), expected_model_sha=fp_a, expected_doc_cid="c" * 64, expected_runtime_id="llama.cpp"
+                ),
                 "ERR_INVALID_CONTRACT",
             )
             expect_err(
-                lambda: cowrie.verify_statepage_file(str(sp_file), expected_model_sha=fp_a, expected_runtime_id="vllm"),
+                lambda: cowrie.verify_statepage_file(
+                    str(sp_file), expected_model_sha=fp_a, expected_doc_cid="b" * 64, expected_runtime_id="vllm"
+                ),
                 "ERR_RUNTIME_MISMATCH",
             )
             expect_err(
-                lambda: cowrie.verify_statepage_file(str(sp_file), expected_model_sha=fp_a, expected_ssm_dtype=0),
+                lambda: cowrie.verify_statepage_file(
+                    str(sp_file), expected_model_sha=fp_a, expected_doc_cid="b" * 64, expected_runtime_id="llama.cpp", expected_ssm_dtype=0
+                ),
                 "ERR_SSM_DTYPE_MISMATCH",
+            )
+            # Fail-closed C-ABI pins: empty doc_cid, empty runtime_id, and verify_hash=False MUST fail closed!
+            expect_err(
+                lambda: cowrie.verify_statepage_file(
+                    str(sp_file), expected_model_sha=fp_a, expected_doc_cid="", expected_runtime_id="llama.cpp"
+                ),
+                "ERR_INVALID_CONTRACT",
+            )
+            expect_err(
+                lambda: cowrie.verify_statepage_file(
+                    str(sp_file), expected_model_sha=fp_a, expected_doc_cid="b" * 64, expected_runtime_id=""
+                ),
+                "ERR_INVALID_CONTRACT",
+            )
+            expect_err(
+                lambda: cowrie.verify_statepage_file(
+                    str(sp_file), expected_model_sha=fp_a, expected_doc_cid="b" * 64, expected_runtime_id="llama.cpp", verify_hash=False
+                ),
+                "ERR_INVALID_CONTRACT",
             )
             os.environ["COWRIE_HMAC_KEY"] = "wrong-secret"
             expect_err(
-                lambda: cowrie.verify_statepage_file(str(sp_file), expected_model_sha=fp_a),
+                lambda: cowrie.verify_statepage_file(
+                    str(sp_file), expected_model_sha=fp_a, expected_doc_cid="b" * 64, expected_runtime_id="llama.cpp"
+                ),
                 "ERR_AUTH_MAC_MISMATCH",
             )
         finally:

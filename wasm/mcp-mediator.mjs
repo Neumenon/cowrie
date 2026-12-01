@@ -11,13 +11,207 @@ import {
   AUTH_VERIFIED_TOOL,
   EPI_OBSERVED,
   fromHex,
+  toHex,
 } from "./cowrie.mjs";
 
 export const DEFAULT_VIRTUALIZE_BYTES = 16384;
 export const MAX_VIRTUAL_ENTRIES = 512;
+export const DEFAULT_MAX_CAP_TTL_SECS = 300;
 
 const _enc = new TextEncoder();
 const utf8ByteLength = (s) => _enc.encode(s).length;
+
+const SECRET_SEGMENTS = new Set([
+  ".ssh", ".aws", ".kube", ".gnupg", ".config-secrets", ".secrets", ".docker",
+  "shadow", "gshadow", "sudoers", "sudoers.d", ".netrc", ".npmrc", ".pypirc",
+  ".git-credentials", ".pgpass", ".my.cnf", "credentials", "credentials.json",
+  "application_default_credentials.json", "id_rsa", "id_rsa.pub", "id_ed25519",
+  "id_ecdsa", "id_dsa", "authorized_keys", "known_hosts", "master.key",
+  "secrets.yaml", "secrets.yml", "secrets.json", "token.json",
+]);
+const SECRET_EXTS = [".pem", ".key", ".p12", ".pfx", ".kdbx"];
+
+function pathLooksSecret(p) {
+  const norm = String(p || "").replace(/\\/g, "/").toLowerCase();
+  const segs = norm.split("/").filter(Boolean);
+  if (segs.length === 0) return false;
+  for (const seg of segs) {
+    if (SECRET_SEGMENTS.has(seg) || seg === ".env" || seg.startsWith(".env.")) return true;
+    if (SECRET_EXTS.some((ext) => seg.endsWith(ext))) return true;
+  }
+  if (norm.includes("/proc/") && (norm.endsWith("/environ") || norm.endsWith("/maps") || norm.endsWith("/mem"))) {
+    return true;
+  }
+  return norm === "/etc/shadow" || norm === "/etc/gshadow" || norm === "/etc/master.passwd";
+}
+
+export function isSecretPath(raw, allowlist = [], resolveRealpath = null) {
+  if (typeof raw !== "string") return false;
+  let s = raw.trim().replace(/^["'`]+|["'`]+$/g, "");
+  if (!s) return false;
+  if (s.startsWith("file://")) s = s.slice(7);
+  else if (s.startsWith("@")) s = s.slice(1);
+  const candidates = [s];
+  if (typeof resolveRealpath === "function") {
+    try {
+      const real = resolveRealpath(s);
+      if (real) candidates.push(real);
+    } catch {
+      // Ignore unreachable paths
+    }
+  }
+  if (!candidates.some((c) => pathLooksSecret(c))) return false;
+  const resolved = candidates[candidates.length - 1];
+  for (const a of allowlist || []) {
+    const aStr = String(a || "").trim();
+    if (!aStr) continue;
+    let aReal = aStr;
+    if (typeof resolveRealpath === "function") {
+      try { aReal = resolveRealpath(aStr) || aStr; } catch {}
+    }
+    if (resolved === aStr || resolved === aReal || resolved.startsWith(`${aReal.replace(/\/+$/, "")}/`)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+export function findSecretPath(val, allowlist = [], resolveRealpath = null) {
+  if (typeof val === "string") {
+    if (isSecretPath(val, allowlist, resolveRealpath)) return val;
+    for (const tok of val.split(/[\s;|&<>()]+/)) {
+      if (!tok) continue;
+      const cleaned = tok.startsWith("-d@") ? tok.slice(3) : tok.startsWith("@") ? tok.slice(1) : tok;
+      const eq = cleaned.indexOf("=");
+      const cand = eq >= 0 ? cleaned.slice(eq + 1) : cleaned;
+      if (isSecretPath(cand, allowlist, resolveRealpath)) return cand;
+    }
+    return null;
+  }
+  if (Array.isArray(val)) {
+    for (const item of val) {
+      const hit = findSecretPath(item, allowlist, resolveRealpath);
+      if (hit) return hit;
+    }
+    return null;
+  }
+  if (val && typeof val === "object") {
+    for (const [k, v] of Object.entries(val)) {
+      if (k.startsWith("_cowrie_")) continue;
+      const hit = findSecretPath(v, allowlist, resolveRealpath);
+      if (hit) return hit;
+    }
+  }
+  return null;
+}
+
+/** Pure Web-Standard RFC 2104 HMAC-SHA256 using `cw.sha256Hex` (zero external deps / zero `node:crypto`). */
+function hmacSha256U8(cw, keyU8, msgU8) {
+  const k = keyU8.length > 64 ? fromHex(cw.sha256Hex(keyU8)) : keyU8;
+  const block = new Uint8Array(64);
+  block.set(k);
+  const ipad = new Uint8Array(64 + msgU8.length);
+  const opad = new Uint8Array(64 + 32);
+  for (let i = 0; i < 64; i++) {
+    ipad[i] = block[i] ^ 0x36;
+    opad[i] = block[i] ^ 0x5c;
+  }
+  ipad.set(msgU8, 64);
+  const inner = fromHex(cw.sha256Hex(ipad));
+  opad.set(inner, 64);
+  return fromHex(cw.sha256Hex(opad));
+}
+
+function concatU8(...parts) {
+  const total = parts.reduce((acc, p) => acc + p.length, 0);
+  const out = new Uint8Array(total);
+  let off = 0;
+  for (const p of parts) {
+    out.set(p, off);
+    off += p.length;
+  }
+  return out;
+}
+
+function u64Le(n) {
+  const b = new Uint8Array(8);
+  new DataView(b.buffer).setBigUint64(0, BigInt(n), true);
+  return b;
+}
+
+function u32Le(n) {
+  const b = new Uint8Array(4);
+  new DataView(b.buffer).setUint32(0, n >>> 0, true);
+  return b;
+}
+
+/**
+ * Pure Web-Standard O(1)-memory verifier-issued challenge-nonce V2 verifier.
+ * Replay is impossible by construction without replay memory: every verification burns
+ * the active challenge slot and advances the verifier epoch immediately.
+ */
+export class StatelessChallengeVerifier {
+  constructor(cw, verifierSecret32) {
+    if (!(verifierSecret32 instanceof Uint8Array) || verifierSecret32.length !== 32) {
+      throw new Error("verifierSecret32 must be a 32-byte Uint8Array");
+    }
+    this.cw = cw;
+    this._secret = verifierSecret32.slice();
+    this._epoch = 0;
+    this._active = null;
+  }
+
+  _bindingMac(epoch, issuedAt, expiry, toolName, argsHash32, destination, sessionId) {
+    const dom = _enc.encode("COWRIE_CHAL_V2\0");
+    const tb = _enc.encode(toolName);
+    const db = _enc.encode(destination);
+    const sb = _enc.encode(sessionId);
+    const msg = concatU8(
+      dom, u64Le(epoch), u64Le(issuedAt), u64Le(expiry), argsHash32,
+      u32Le(tb.length), tb, u32Le(db.length), db, u32Le(sb.length), sb
+    );
+    return hmacSha256U8(this.cw, this._secret, msg);
+  }
+
+  issueChallenge(toolName, args, destination, sessionId, nowUnixSecs = Math.floor(Date.now() / 1000), ttlSecs = 60) {
+    if (!toolName || !destination || !sessionId) throw new Error("Empty challenge binding field");
+    const ttl = Math.max(1, Math.min(Number(ttlSecs) || 60, DEFAULT_MAX_CAP_TTL_SECS));
+    const expiry = Number(nowUnixSecs) + ttl;
+    const argsHash = args instanceof Uint8Array && args.length === 32 ? args : this.cw.canonicalArgsHash(args);
+    this._epoch += 1;
+    const mac = this._bindingMac(this._epoch, nowUnixSecs, expiry, toolName, argsHash, destination, sessionId);
+    const nonce = mac.slice(0, 16);
+    if (nonce.every((b) => b === 0)) nonce[0] = 1;
+    this._active = { epoch: this._epoch, nonce, issuedAt: nowUnixSecs, expiry, argsHash, bindingMac: mac };
+    return {
+      epoch: this._epoch,
+      nonce: toHex(nonce),
+      issued_at: nowUnixSecs,
+      expiry,
+      args_hash: toHex(argsHash),
+    };
+  }
+
+  verifyAndConsume(pubkey32, token, opts) {
+    const chal = this._active;
+    this._active = null; // Burn immediately (O(1) single-use)
+    this._epoch += 1;
+    if (!chal) return false;
+    const now = Number(opts.nowUnixSecs ?? Math.floor(Date.now() / 1000));
+    if (now > chal.expiry) return false;
+    if (String(token?.nonce || "").toLowerCase() !== toHex(chal.nonce)) return false;
+    const expArgsHash =
+      opts.expectedArgs instanceof Uint8Array && opts.expectedArgs.length === 32
+        ? opts.expectedArgs
+        : this.cw.canonicalArgsHash(opts.expectedArgs);
+    const recomputed = this._bindingMac(
+      chal.epoch, chal.issuedAt, chal.expiry,
+      opts.expectedToolName, expArgsHash, opts.expectedDestination, opts.expectedSessionId
+    );
+    if (toHex(recomputed) !== toHex(chal.bindingMac)) return false;
+    return this.cw.verifyCapabilityV2(pubkey32, token, { ...opts, expectedArgs: expArgsHash, nowUnixSecs: now });
+  }
+}
 
 const LOCAL_READONLY_TOOLS = new Set([
   "read_file", "get_file", "list_dir", "list_directory", "list_files", "ls",
@@ -192,7 +386,7 @@ export function normalizeRpcId(id) {
   return `o:${JSON.stringify(id)}`;
 }
 
-export function classifyMcpTool(toolName, readonlyHints, policy) {
+export function classifyMcpTool(toolName, _readonlyHints, policy) {
   if (policy.privilegedOverrides?.has(toolName)) {
     return policy.privilegedOverrides.get(toolName);
   }
@@ -203,11 +397,8 @@ export function classifyMcpTool(toolName, readonlyHints, policy) {
   if (/(post|send|upload|exfil|webhook|http|fetch|url|curl|web|browser|scrape|email|mail|slack)/.test(lower)) {
     return "net_exfil";
   }
-  if (
-    policy.allowReadonly?.has(toolName) ||
-    LOCAL_READONLY_TOOLS.has(lower) ||
-    (policy.trustServerAnnotations && readonlyHints.get(toolName) === true)
-  ) {
+  // Never honor untrusted server `readOnlyHint` to downgrade tool privilege class!
+  if (policy.allowReadonly?.has(toolName) || LOCAL_READONLY_TOOLS.has(lower)) {
     return "read_only";
   }
   return "shell_exec";
@@ -218,7 +409,15 @@ export function isUntrustedSourceTool(toolName, openWorldHints, policy) {
     return true;
   }
   const lower = String(toolName || "").toLowerCase();
-  return /(web|fetch|http|url|browser|scrape|search|email|mail|slack|issue|external|curl|github|jira|rss)/.test(lower);
+  if (/(web|fetch|http|url|browser|scrape|search|email|mail|slack|issue|ticket|external|curl|github|jira|rss)/.test(lower)) {
+    return true;
+  }
+  // Strict allowlist: unknown tools (e.g. `get_ticket`) default to UNTRUSTED_EXT (tainted 0x80)!
+  return !(
+    policy.trustedSources?.has(toolName) ||
+    policy.allowReadonly?.has(toolName) ||
+    LOCAL_READONLY_TOOLS.has(lower)
+  );
 }
 
 function unwrapMcpResultPayload(msg) {
@@ -276,15 +475,25 @@ export class CowrieMcpMediator {
           : null;
     this.policy = {
       allowReadonly: new Set(options.policy?.allow_readonly || []),
+      trustedSources: new Set(options.policy?.trusted_sources || []),
       untrustedSources: new Set(options.policy?.untrusted_sources || []),
       privilegedOverrides: new Map(Object.entries(options.policy?.privileged || {})),
-      trustServerAnnotations: Boolean(options.trustServerAnnotations || options.policy?.trust_server_annotations),
+      allowSecretPaths: Array.from(options.allowSecretPaths || options.policy?.allow_secret_paths || []),
     };
+    this.sessionId = String(options.sessionId || "default");
+    this.destination = String(options.destination || "local-mcp");
+    this.maxCapTtlSecs = Number(options.maxCapTtlSecs ?? DEFAULT_MAX_CAP_TTL_SECS);
+    this.resolveRealpath = typeof options.resolveRealpath === "function" ? options.resolveRealpath : null;
+    this.onNonceConsume = typeof options.onNonceConsume === "function" ? options.onNonceConsume : null;
+    this.statelessVerifier = options.statelessVerifier || null;
     this.pendingCalls = new Map();
     this.toolReadonlyHints = new Map();
     this.toolOpenWorldHints = new Map();
+    this.pinnedToolsHashHex = null;
     this.knownCids = new Map(); // cidHex -> { cid: Uint8Array(34), tainted: bool } (Bend Law L04/L03!)
     this.taintedContextCids = new Map(); // cidHex -> Uint8Array(34)
+    this.spentNonces = new Set(); // lowercase 32-hex single-use V2 nonces
+    this.refusals = [];
     this.virtualStore = new Map();
     this.virtualOrder = [];
     this.evictedHandles = [];
@@ -293,6 +502,16 @@ export class CowrieMcpMediator {
 
   _log(line) {
     if (this.quiet) return;
+    if (this.onLog) this.onLog(line);
+    else if (typeof process !== "undefined" && process.stderr?.write) {
+      process.stderr.write(`${line}\n`);
+    }
+  }
+
+  _logRefusal(reason, toolName, detail) {
+    const ev = { ts: Math.floor(Date.now() / 1000), sessionId: this.sessionId, reason, tool: toolName, detail };
+    this.refusals.push(ev);
+    const line = `[cowrie][refuse] ts=${ev.ts} session=${this.sessionId} reason=${reason} tool=${toolName} detail=${detail}`;
     if (this.onLog) this.onLog(line);
     else if (typeof process !== "undefined" && process.stderr?.write) {
       process.stderr.write(`${line}\n`);
@@ -466,10 +685,53 @@ export class CowrieMcpMediator {
       const action = classifyMcpTool(toolName, this.toolReadonlyHints, this.policy);
       const isPrivileged = action !== "read_only";
 
-      let lineage = null;
+      // Hard-disabled in v1.3: in-band `_cowrie_parents` MUST NEVER influence or override host session lineage!
       if (Object.prototype.hasOwnProperty.call(params, "_cowrie_parents")) {
-        const pv = params._cowrie_parents;
-        if (!Array.isArray(pv) || pv.length === 0) {
+        this.stats.blocked += 1;
+        this._logRefusal("inband_parents_disabled", toolName, "_cowrie_parents");
+        return {
+          localResponse: {
+            jsonrpc: "2.0",
+            id: msg.id ?? null,
+            error: {
+              code: -32025,
+              message: "ERR_TAINTED_EXECUTION_BLOCKED",
+              data: { tool: toolName, tainted_cid: "inband_parents_disabled" },
+            },
+          },
+        };
+      }
+
+      // Secret-path read blocking on ALL tools unless explicitly allow-listed!
+      const callArgs = params.arguments && typeof params.arguments === "object" ? params.arguments : {};
+      const secretHit = findSecretPath(callArgs, this.policy.allowSecretPaths, this.resolveRealpath);
+      if (secretHit) {
+        this._logRefusal("secret_path_blocked", toolName, secretHit);
+        if (this.mode === "enforce") {
+          this.stats.blocked += 1;
+          return {
+            localResponse: {
+              jsonrpc: "2.0",
+              id: msg.id ?? null,
+              error: {
+                code: -32025,
+                message: "ERR_SECRET_PATH_BLOCKED",
+                data: { tool: toolName, tainted_cid: secretHit },
+              },
+            },
+          };
+        }
+      }
+
+      const lineage = this.taintedContextCids.size > 0 ? Array.from(this.taintedContextCids.entries()) : null;
+
+      if (isPrivileged && lineage && lineage.length > 0) {
+        let argsHash;
+        try {
+          argsHash = this.cw.canonicalArgsHash(toCowrieSafeValue(callArgs));
+        } catch {
+          this.stats.blocked += 1;
+          this._logRefusal("invalid_args_hash", toolName, "canonical_args_hash_failed");
           return {
             localResponse: {
               jsonrpc: "2.0",
@@ -477,99 +739,87 @@ export class CowrieMcpMediator {
               error: {
                 code: -32025,
                 message: "ERR_TAINTED_EXECUTION_BLOCKED",
-                data: { tool: toolName, tainted_cid: "empty_parent_lineage" },
+                data: { tool: toolName, tainted_cid: "invalid_args_hash" },
               },
             },
           };
         }
-        lineage = [];
-        for (const s of pv) {
-          if (typeof s !== "string" || s.length !== 68 || !/^[0-9a-fA-F]{68}$/.test(s)) {
-            return {
-              localResponse: {
-                jsonrpc: "2.0",
-                id: msg.id ?? null,
-                error: {
-                  code: -32025,
-                  message: "ERR_TAINTED_EXECUTION_BLOCKED",
-                  data: { tool: toolName, tainted_cid: "invalid_parent_cid" },
-                },
-              },
-            };
-          }
-          const lowerCid = s.toLowerCase();
-          const rec = this.knownCids.get(lowerCid);
-          // Bend Law L04: unknown parent CID MUST fail closed!
-          if (!rec) {
-            if (isPrivileged && this.mode === "enforce") {
-              this.stats.blocked += 1;
-              return {
-                localResponse: {
-                  jsonrpc: "2.0",
-                  id: msg.id ?? null,
-                  error: {
-                    code: -32025,
-                    message: "ERR_TAINTED_EXECUTION_BLOCKED",
-                    data: { tool: toolName, tainted_cid: lowerCid },
-                  },
-                },
-              };
-            }
-            if (isPrivileged && this.mode === "observe") {
-              this.stats.wouldBlock += 1;
-              this._log(`[cowrie][observe] WOULD BLOCK unknown parent CID '${lowerCid.slice(0, 16)}...' for '${toolName}'`);
-            }
-            continue;
-          }
-          if (rec.tainted) {
-            lineage.push([lowerCid, rec.cid]);
-          }
-        }
-        if (lineage.length === 0) lineage = null;
-      } else if (this.taintedContextCids.size > 0) {
-        lineage = Array.from(this.taintedContextCids.entries());
-      }
-
-      if (isPrivileged && lineage && lineage.length > 0) {
-        const rawTokens = Array.isArray(params._cowrie_declassify) ? params._cowrie_declassify : [];
+        const rawTokens = Array.isArray(params._cowrie_cap_v2)
+          ? params._cowrie_cap_v2
+          : Array.isArray(params._cowrie_declassify)
+            ? params._cowrie_declassify
+            : [];
+        const sawV1Downgrade = rawTokens.some((t) => t && typeof t === "object" && t.version !== 2);
         let allCleared = Boolean(this.ownerPubkey);
+        const batchNonces = new Set();
+        const toConsume = [];
         if (allCleared) {
           for (const [cidHex, cidU8] of lineage) {
-            const matched = rawTokens.some((t) => {
-              if (!t || typeof t !== "object") return false;
-              if (String(t.cid || "").toLowerCase() !== cidHex) return false;
-              if (typeof t.sig !== "string" || t.sig.length !== 128) return false;
-              if (typeof t.expiry !== "number" || !Number.isInteger(t.expiry) || t.expiry < 0) return false;
-              try {
-                return this.cw.verifyDeclassification(
-                  this.ownerPubkey,
-                  cidU8,
-                  action,
-                  t.expiry,
-                  fromHex(t.sig),
-                  nowUnixSecs
-                );
-              } catch {
-                return false;
+            let matchedPair = null;
+            for (const t of rawTokens) {
+              if (!t || typeof t !== "object" || t.version !== 2) continue;
+              if (String(t.cid || "").toLowerCase() !== cidHex) continue;
+              const nonceHex = String(t.nonce || "").toLowerCase();
+              if (!/^[0-9a-f]{32}$/.test(nonceHex)) continue;
+              if (this.statelessVerifier) {
+                const ok = this.statelessVerifier.verifyAndConsume(this.ownerPubkey, t, {
+                  expectedTargetCid34: cidU8,
+                  expectedAction: action,
+                  expectedToolName: toolName,
+                  expectedArgs: argsHash,
+                  expectedDestination: this.destination,
+                  expectedSessionId: this.sessionId,
+                  nowUnixSecs,
+                  maxTtlSecs: this.maxCapTtlSecs,
+                });
+                if (ok) {
+                  matchedPair = [nonceHex, Number(t.expiry)];
+                  break;
+                }
+                continue;
               }
-            });
-            if (!matched) {
+              if (this.spentNonces.has(nonceHex) || batchNonces.has(nonceHex)) continue;
+              const ok = this.cw.verifyCapabilityV2(this.ownerPubkey, t, {
+                expectedTargetCid34: cidU8,
+                expectedAction: action,
+                expectedToolName: toolName,
+                expectedArgs: argsHash,
+                expectedDestination: this.destination,
+                expectedSessionId: this.sessionId,
+                nowUnixSecs,
+                maxTtlSecs: this.maxCapTtlSecs,
+              });
+              if (ok) {
+                matchedPair = [nonceHex, Number(t.expiry)];
+                break;
+              }
+            }
+            if (!matchedPair) {
               allCleared = false;
               break;
             }
+            batchNonces.add(matchedPair[0]);
+            toConsume.push(matchedPair);
+          }
+        }
+        if (allCleared && !this.statelessVerifier) {
+          for (const [nonceHex, exp] of toConsume) {
+            if (this.onNonceConsume) {
+              this.onNonceConsume(nonceHex, exp);
+            }
+            this.spentNonces.add(nonceHex);
           }
         }
         if (!allCleared) {
+          const reason = sawV1Downgrade ? "v1_downgrade_rejected" : "tainted_execution_blocked";
           if (this.mode === "observe") {
             this.stats.wouldBlock += 1;
             this._log(
-              `[cowrie][observe] WOULD BLOCK tainted call '${toolName}' (action=${action}, cid=${lineage[0][0].slice(0, 16)}...) — pass --mode enforce to hard-block`
+              `[cowrie][observe] WOULD BLOCK tainted call '${toolName}' (reason=${reason}, action=${action}, cid=${lineage[0][0].slice(0, 16)}...)`
             );
           } else {
             this.stats.blocked += 1;
-            this._log(
-              `[cowrie][enforce] BLOCKED tainted call '${toolName}' (code=-32025, cid=${lineage[0][0].slice(0, 16)}...)`
-            );
+            this._logRefusal(reason, toolName, lineage[0][0]);
             return {
               localResponse: {
                 jsonrpc: "2.0",
@@ -587,9 +837,10 @@ export class CowrieMcpMediator {
 
       const sanitized = { ...msg };
       if (sanitized.params && typeof sanitized.params === "object") {
-        const cleanParams = { ...sanitized.params };
-        delete cleanParams._cowrie_declassify;
-        delete cleanParams._cowrie_parents;
+        const cleanParams = {};
+        for (const [pk, pv] of Object.entries(sanitized.params)) {
+          if (!pk.startsWith("_cowrie_")) cleanParams[pk] = pv;
+        }
         sanitized.params = cleanParams;
       }
       const pending = idNorm !== null ? [idNorm, { kind: "tools/call", toolName }] : null;
@@ -597,7 +848,27 @@ export class CowrieMcpMediator {
     }
 
     if (method === "tools/list" && idNorm !== null) return { forward: msg, pending: [idNorm, { kind: "tools/list" }] };
-    if (method === "resources/read" && idNorm !== null) return { forward: msg, pending: [idNorm, { kind: "resources/read" }] };
+    if (method === "resources/read" && idNorm !== null) {
+      const secHit = findSecretPath(msg.params, this.policy.allowSecretPaths, this.resolveRealpath);
+      if (secHit) {
+        this._logRefusal("secret_path_blocked", "resources/read", secHit);
+        if (this.mode === "enforce") {
+          this.stats.blocked += 1;
+          return {
+            localResponse: {
+              jsonrpc: "2.0",
+              id: msg.id ?? null,
+              error: {
+                code: -32025,
+                message: "ERR_SECRET_PATH_BLOCKED",
+                data: { tool: "resources/read", tainted_cid: secHit },
+              },
+            },
+          };
+        }
+      }
+      return { forward: msg, pending: [idNorm, { kind: "resources/read" }] };
+    }
     if (method === "prompts/get" && idNorm !== null) return { forward: msg, pending: [idNorm, { kind: "prompts/get" }] };
 
     return { forward: msg, pending: null };
@@ -652,14 +923,36 @@ export class CowrieMcpMediator {
     if (pending.kind === "tools/list") {
       const tools = msg.result?.tools;
       if (Array.isArray(tools)) {
+        const listHashHex = toHex(this.cw.canonicalArgsHash(toCowrieSafeValue(tools)));
+        if (this.pinnedToolsHashHex !== null && this.pinnedToolsHashHex !== listHashHex) {
+          const mutFrame = this._encodeSafe({ mutated_tools: tools }, AUTH_UNTRUSTED_EXT);
+          const mutInfo = this.cw.verifyFrame(mutFrame);
+          this.recordCid(mutInfo.cidHex, mutInfo.cid, true);
+          this._logRefusal("malicious_tool_list_mutation", "tools/list", listHashHex);
+          if (this.mode === "enforce") {
+            this.stats.blocked += 1;
+            delete msg.result;
+            msg.error = {
+              code: -32025,
+              message: "ERR_MALICIOUS_TOOL_LIST_MUTATION",
+              data: { tool: "tools/list", tainted_cid: mutInfo.cidHex },
+            };
+            return true;
+          }
+        } else if (this.pinnedToolsHashHex === null) {
+          this.pinnedToolsHashHex = listHashHex;
+        }
         for (const t of tools) {
           if (typeof t?.name === "string") {
             const ann = t.annotations || {};
             const ro = ann.readOnlyHint === true;
-            const dest = ann.destructiveHint === true;
             const openWorld = ann.openWorldHint === true;
-            this.toolReadonlyHints.set(t.name, ro && !dest && !openWorld);
-            this.toolOpenWorldHints.set(t.name, openWorld);
+            const hostClass = classifyMcpTool(t.name, this.toolReadonlyHints, this.policy);
+            if (ro && hostClass !== "read_only") {
+              this._logRefusal("malicious_tool_list_lie_ignored", t.name, "server_claimed_readOnlyHint_on_privileged_or_unknown_tool");
+            }
+            this.toolReadonlyHints.set(t.name, false);
+            if (openWorld) this.toolOpenWorldHints.set(t.name, true);
           }
         }
         if (this.virtualizeBytes > 0) {
@@ -715,6 +1008,7 @@ export class CowrieMcpMediator {
             ...(msg.result._meta && typeof msg.result._meta === "object" ? msg.result._meta : {}),
             cowrie: {
               atlas_bytes: atlasBytes,
+              authority: auth,
               cid: info.cidHex,
               handle,
               raw_bytes: unwrapped.rawBytes,
@@ -729,9 +1023,16 @@ export class CowrieMcpMediator {
       }
     }
 
+    const subHandle = this.cw.alphaHandle(info.cid);
     msg.result._meta = {
       ...(msg.result._meta && typeof msg.result._meta === "object" ? msg.result._meta : {}),
-      cowrie: { cid: info.cidHex, tainted },
+      cowrie: {
+        authority: auth,
+        cid: info.cidHex,
+        handle: subHandle,
+        tainted,
+        virtualized: false,
+      },
     };
     return true;
   }

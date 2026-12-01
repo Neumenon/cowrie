@@ -1,0 +1,33 @@
+cff-version: 1.2.0
+title: "Cowrie: 16 KB-Aligned Content-Addressed AI Container, Verified KV StatePages, S3 Semantic Capsules, and Capability V2 Provenance Runtime"
+message: "If you use Cowrie, its wire specification, formal verification suite (Bend + Lean 4), or benchmark receipts in research or production, please cite it using this metadata."
+type: software
+authors:
+  - family-names: Adeniran
+    given-names: Femi
+    affiliation: OmenWorks
+    website: "https://femiadeniran.com"
+repository-code: "https://github.com/Neumenon/cowrie"
+url: "https://omenworks.dev"
+license: Apache-2.0
+version: "1.3.0"
+date-released: "2026-11-30"
+keywords:
+  - canonical-serialization
+  - ai-infrastructure
+  - kv-cache
+  - vllm
+  - llama-cpp
+  - mcp
+  - provenance
+  - capability-tokens
+  - ed25519
+  - formal-verification
+  - lean4
+  - merkle-tree
+abstract: >-
+  Cowrie is a zero-dependency Rust/C-ABI/WebAssembly canonical binary container (COWR/CWRF),
+  verified 16 KB-aligned inference state checkpoint format (CWSP StatePages split into Profile E
+  Edge and Profile C Cloud), S3 semantic handoff capsule format, and Capability V2 (COWRIE_CAP_V2)
+  provenance and offline audit runtime (cowrie verify-bundle), verified by 37 Bend laws, 40 Lean 4
+  theorems, and a 753-case 4-oracle adversarial differential harness.

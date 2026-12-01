@@ -1,0 +1,15 @@
+{
+  "attack_class": "SEC-02_stateless_challenge_replay_impossible",
+  "attempts": 31,
+  "refused": 31,
+  "passed": true,
+  "details": {
+    "python_trials": 30,
+    "cloudflare_worker": {
+      "firstValid": true,
+      "replayRefused": true
+    }
+  },
+  "timestamp_utc": "2026-12-01T00:37:42Z",
+  "verdict": "PASS_ALL_REFUSED"
+}

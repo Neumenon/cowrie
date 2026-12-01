@@ -90,6 +90,23 @@ def _checked_tensor_min_bytes(dtype: int, dims: list[int]) -> int:
     return out
 
 
+def _check_container_count(
+    count: int,
+    remaining: int,
+    budget: int,
+    min_decoded_per_item: int,
+    min_wire_per_item: int,
+) -> None:
+    """Two-step container-count guard mirrored from `canonical.rs::check_container_count` (FINDING-01):
+    1. If `budget + count * min_decoded_per_item > MAX_DECODED_BYTES` -> `ERR_ALLOC_LIMIT`.
+    2. If `count * min_wire_per_item > remaining` -> `ERR_TRUNCATED`.
+    """
+    if budget + count * min_decoded_per_item > MAX_DECODED_BYTES:
+        raise OracleError("ERR_ALLOC_LIMIT")
+    if count * min_wire_per_item > remaining:
+        raise OracleError("ERR_TRUNCATED")
+
+
 def verify_and_decode_cowr(buf: bytes) -> dict[str, Any]:
     """Independently verify and decode a strict Plane A `COWR v1` frame.
 
@@ -110,11 +127,9 @@ def verify_and_decode_cowr(buf: bytes) -> dict[str, Any]:
         raise OracleError("ERR_NON_CANONICAL_FLAGS")
 
     pos = 8
-    nkeys, pos = _decode_uvarint_strict(buf, pos)
-    if nkeys > n - pos:
-        raise OracleError("ERR_ALLOC_LIMIT")
-
     budget = 0
+    nkeys, pos = _decode_uvarint_strict(buf, pos)
+    _check_container_count(nkeys, n - pos, budget, 16, 1)
 
     def charge(amt: int) -> None:
         nonlocal budget
@@ -209,8 +224,7 @@ def verify_and_decode_cowr(buf: bytes) -> dict[str, Any]:
             return ("bytes", raw), cur_pos
         if tag == TAG_ARRAY:
             cnt, cur_pos = _decode_uvarint_strict(buf, cur_pos)
-            if cnt > n - cur_pos:
-                raise OracleError("ERR_ALLOC_LIMIT")
+            _check_container_count(cnt, n - cur_pos, budget, 32, 1)
             items = []
             for _ in range(cnt):
                 item, cur_pos = dec(cur_pos, depth + 1)
@@ -218,8 +232,7 @@ def verify_and_decode_cowr(buf: bytes) -> dict[str, Any]:
             return items, cur_pos
         if tag == TAG_MAP:
             cnt, cur_pos = _decode_uvarint_strict(buf, cur_pos)
-            if cnt * 2 > n - cur_pos:
-                raise OracleError("ERR_ALLOC_LIMIT")
+            _check_container_count(cnt, n - cur_pos, budget, 64, 2)
             prev_idx = -1
             out = {}
             for _ in range(cnt):

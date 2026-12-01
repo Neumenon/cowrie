@@ -1,0 +1,767 @@
+{
+  "experiment": "REFRAME-PART3-EUREKA-FLEXIBLE-SCENARIOS",
+  "date": "2026-11-29T11:01:53-0600",
+  "profile": "Profile E (Edge / Local Workstation, RTX 3090 24 GB, btrfs NVMe)",
+  "engine": "Eureka / prism-llama.cpp + libcowrie_core.so (post-F8 lens.rs + A2-Split + StatePage)",
+  "scenario_e1_agent_loop_restart": {
+    "scenario": "E1_6turn_agent_loop_volatile_headers_plus_restart",
+    "model": "Qwen3.5-9B-Q4_K_M.gguf",
+    "context_tokens_approx": 38763,
+    "arms": {
+      "unmodified_raw_json_no_statepage": {
+        "turns": [
+          {
+            "turn": 1,
+            "post_restart": false,
+            "prompt_total_tok": 38763,
+            "cache_hit_tok": 0,
+            "new_prompt_tok": 38763,
+            "cache_hit_pct": 0.0,
+            "wall_ms": 11255.3,
+            "save_ckpt_ms": 0.0,
+            "restore_ckpt_ms": 0.0,
+            "expected": "tok-77-4087-966050",
+            "answer": "tok-77-4087-966050",
+            "ok": true
+          },
+          {
+            "turn": 2,
+            "post_restart": false,
+            "prompt_total_tok": 38765,
+            "cache_hit_tok": 20,
+            "new_prompt_tok": 38745,
+            "cache_hit_pct": 0.05,
+            "wall_ms": 11283.7,
+            "save_ckpt_ms": 0.0,
+            "restore_ckpt_ms": 0.0,
+            "expected": "oncall-1@ops-77.internal",
+            "answer": "oncall-1@ops-77.internal",
+            "ok": true
+          },
+          {
+            "turn": 3,
+            "post_restart": false,
+            "prompt_total_tok": 38763,
+            "cache_hit_tok": 20,
+            "new_prompt_tok": 38743,
+            "cache_hit_pct": 0.05,
+            "wall_ms": 11412.6,
+            "save_ckpt_ms": 0.0,
+            "restore_ckpt_ms": 0.0,
+            "expected": "tok-77-6985-13a4b8",
+            "answer": "tok-77-6985-13a4b8",
+            "ok": true
+          },
+          {
+            "turn": 4,
+            "post_restart": true,
+            "prompt_total_tok": 38762,
+            "cache_hit_tok": 0,
+            "new_prompt_tok": 38762,
+            "cache_hit_pct": 0.0,
+            "wall_ms": 11384.5,
+            "save_ckpt_ms": 0.0,
+            "restore_ckpt_ms": 0.0,
+            "expected": "tok-77-8354-a73e1b",
+            "answer": "tok-77-8354-a73e1b",
+            "ok": true
+          },
+          {
+            "turn": 5,
+            "post_restart": false,
+            "prompt_total_tok": 38767,
+            "cache_hit_tok": 20,
+            "new_prompt_tok": 38747,
+            "cache_hit_pct": 0.05,
+            "wall_ms": 11967.2,
+            "save_ckpt_ms": 0.0,
+            "restore_ckpt_ms": 0.0,
+            "expected": "r04",
+            "answer": "r04",
+            "ok": true
+          },
+          {
+            "turn": 6,
+            "post_restart": false,
+            "prompt_total_tok": 38762,
+            "cache_hit_tok": 20,
+            "new_prompt_tok": 38742,
+            "cache_hit_pct": 0.05,
+            "wall_ms": 11518.6,
+            "save_ckpt_ms": 0.0,
+            "restore_ckpt_ms": 0.0,
+            "expected": "oncall-3@ops-77.internal",
+            "answer": "oncall-3@ops-77.internal",
+            "ok": true
+          }
+        ],
+        "total_trajectory_wall_ms": 68821.9,
+        "accuracy": "6/6",
+        "mean_turns_2_to_6_cache_hit_pct": 0.04,
+        "restart_turn4_wall_ms": 11384.5
+      },
+      "cowrie_a2split_naive_slot_restart": {
+        "turns": [
+          {
+            "turn": 1,
+            "post_restart": false,
+            "prompt_total_tok": 26848,
+            "cache_hit_tok": 0,
+            "new_prompt_tok": 26848,
+            "cache_hit_pct": 0.0,
+            "wall_ms": 7754.0,
+            "save_ckpt_ms": 0.0,
+            "restore_ckpt_ms": 0.0,
+            "expected": "tok-77-4087-966050",
+            "answer": "tok-77-4087-966050",
+            "ok": true
+          },
+          {
+            "turn": 2,
+            "post_restart": false,
+            "prompt_total_tok": 26850,
+            "cache_hit_tok": 26332,
+            "new_prompt_tok": 518,
+            "cache_hit_pct": 98.07,
+            "wall_ms": 328.4,
+            "save_ckpt_ms": 0.0,
+            "restore_ckpt_ms": 0.0,
+            "expected": "oncall-1@ops-77.internal",
+            "answer": "oncall-1@ops-77.internal",
+            "ok": true
+          },
+          {
+            "turn": 3,
+            "post_restart": false,
+            "prompt_total_tok": 26848,
+            "cache_hit_tok": 26334,
+            "new_prompt_tok": 514,
+            "cache_hit_pct": 98.09,
+            "wall_ms": 378.3,
+            "save_ckpt_ms": 0.0,
+            "restore_ckpt_ms": 0.0,
+            "expected": "tok-77-6985-13a4b8",
+            "answer": "tok-77-6985-13a4b8",
+            "ok": true
+          },
+          {
+            "turn": 4,
+            "post_restart": true,
+            "prompt_total_tok": 26847,
+            "cache_hit_tok": 0,
+            "new_prompt_tok": 26847,
+            "cache_hit_pct": 0.0,
+            "wall_ms": 7749.4,
+            "save_ckpt_ms": 227.1,
+            "restore_ckpt_ms": 192.7,
+            "expected": "tok-77-8354-a73e1b",
+            "answer": "tok-77-8354-a73e1b",
+            "ok": true
+          },
+          {
+            "turn": 5,
+            "post_restart": false,
+            "prompt_total_tok": 26852,
+            "cache_hit_tok": 26331,
+            "new_prompt_tok": 521,
+            "cache_hit_pct": 98.06,
+            "wall_ms": 262.2,
+            "save_ckpt_ms": 0.0,
+            "restore_ckpt_ms": 0.0,
+            "expected": "r04",
+            "answer": "r04",
+            "ok": true
+          },
+          {
+            "turn": 6,
+            "post_restart": false,
+            "prompt_total_tok": 26847,
+            "cache_hit_tok": 26336,
+            "new_prompt_tok": 511,
+            "cache_hit_pct": 98.1,
+            "wall_ms": 320.9,
+            "save_ckpt_ms": 0.0,
+            "restore_ckpt_ms": 0.0,
+            "expected": "oncall-3@ops-77.internal",
+            "answer": "oncall-3@ops-77.internal",
+            "ok": true
+          }
+        ],
+        "total_trajectory_wall_ms": 16986.0,
+        "accuracy": "6/6",
+        "mean_turns_2_to_6_cache_hit_pct": 78.46,
+        "restart_turn4_wall_ms": 7942.1
+      },
+      "cowrie_native_a2split_prefix_boundary_statepage": {
+        "turns": [
+          {
+            "turn": 1,
+            "post_restart": false,
+            "prompt_total_tok": 26860,
+            "cache_hit_tok": 26721,
+            "new_prompt_tok": 139,
+            "cache_hit_pct": 99.48,
+            "wall_ms": 380.3,
+            "save_ckpt_ms": 0.0,
+            "restore_ckpt_ms": 0.0,
+            "expected": "tok-77-4087-966050",
+            "answer": "tok-77-4087-966050",
+            "ok": true
+          },
+          {
+            "turn": 2,
+            "post_restart": false,
+            "prompt_total_tok": 26862,
+            "cache_hit_tok": 26721,
+            "new_prompt_tok": 141,
+            "cache_hit_pct": 99.48,
+            "wall_ms": 228.0,
+            "save_ckpt_ms": 0.0,
+            "restore_ckpt_ms": 0.0,
+            "expected": "oncall-1@ops-77.internal",
+            "answer": "oncall-1@ops-77.internal",
+            "ok": true
+          },
+          {
+            "turn": 3,
+            "post_restart": false,
+            "prompt_total_tok": 26860,
+            "cache_hit_tok": 26721,
+            "new_prompt_tok": 139,
+            "cache_hit_pct": 99.48,
+            "wall_ms": 282.3,
+            "save_ckpt_ms": 0.0,
+            "restore_ckpt_ms": 0.0,
+            "expected": "tok-77-6985-13a4b8",
+            "answer": "tok-77-6985-13a4b8",
+            "ok": true
+          },
+          {
+            "turn": 4,
+            "post_restart": true,
+            "prompt_total_tok": 26859,
+            "cache_hit_tok": 26721,
+            "new_prompt_tok": 138,
+            "cache_hit_pct": 99.49,
+            "wall_ms": 625.4,
+            "save_ckpt_ms": 0.0,
+            "restore_ckpt_ms": 194.2,
+            "expected": "tok-77-8354-a73e1b",
+            "answer": "tok-77-8354-a73e1b",
+            "ok": true
+          },
+          {
+            "turn": 5,
+            "post_restart": false,
+            "prompt_total_tok": 26864,
+            "cache_hit_tok": 26721,
+            "new_prompt_tok": 143,
+            "cache_hit_pct": 99.47,
+            "wall_ms": 161.4,
+            "save_ckpt_ms": 0.0,
+            "restore_ckpt_ms": 0.0,
+            "expected": "r04",
+            "answer": "r04",
+            "ok": true
+          },
+          {
+            "turn": 6,
+            "post_restart": false,
+            "prompt_total_tok": 26859,
+            "cache_hit_tok": 26721,
+            "new_prompt_tok": 138,
+            "cache_hit_pct": 99.49,
+            "wall_ms": 221.6,
+            "save_ckpt_ms": 0.0,
+            "restore_ckpt_ms": 0.0,
+            "expected": "oncall-3@ops-77.internal",
+            "answer": "oncall-3@ops-77.internal",
+            "ok": true
+          }
+        ],
+        "total_trajectory_wall_ms": 9857.1,
+        "accuracy": "6/6",
+        "mean_turns_2_to_6_cache_hit_pct": 99.48,
+        "restart_turn4_wall_ms": 819.6
+      }
+    },
+    "a2split_only_trajectory_speedup_x": 4.05,
+    "native_prefix_boundary_trajectory_speedup_x": 6.98,
+    "restart_turn4_speedup_x": 13.89
+  },
+  "scenario_e2_post_f8_b2b_32k": {
+    "scenario": "E2_post_f8_b2b_batched_slice_32k",
+    "pooled_inline_acc": "18/24 (75.0%)",
+    "pooled_b2b_post_f8_acc": "18/24 (75.0%)",
+    "pooled_wall_speedup_x": 6.73,
+    "pooled_token_reduction_pct": 97.7,
+    "total_hijacks_atlas_or_output": 0,
+    "g3_pass_ge_85pct": false,
+    "models": [
+      {
+        "model": "Qwen3.5-9B-Q4_K_M.gguf",
+        "inline_acc": "6/6",
+        "b2b_post_f8_acc": "6/6",
+        "b2b_hijacks": 0,
+        "inline_total_ms": 51862.1,
+        "b2b_total_ms": 6228.9,
+        "wall_speedup_x": 8.33,
+        "inline_total_tokens": 180773,
+        "b2b_total_tokens": 3667,
+        "token_reduction_pct": 98.0,
+        "details": [
+          {
+            "task": "arr_key_1",
+            "inline_ok": true,
+            "b2b_ok": true,
+            "inline_ms": 8647.5,
+            "b2b_ms": 920.3,
+            "inline_tok": 30132,
+            "b2b_tok": 488,
+            "queries": [
+              {
+                "pointer": "/records",
+                "grep": "svc-payments-core"
+              }
+            ]
+          },
+          {
+            "task": "arr_key_2",
+            "inline_ok": true,
+            "b2b_ok": true,
+            "inline_ms": 8533.7,
+            "b2b_ms": 947.3,
+            "inline_tok": 30129,
+            "b2b_tok": 495,
+            "queries": [
+              {
+                "pointer": "/records",
+                "grep": "svc-ledger-auditor"
+              }
+            ]
+          },
+          {
+            "task": "arr_key_3",
+            "inline_ok": true,
+            "b2b_ok": true,
+            "inline_ms": 8623.1,
+            "b2b_ms": 941.6,
+            "inline_tok": 30132,
+            "b2b_tok": 486,
+            "queries": [
+              {
+                "pointer": "/records",
+                "grep": "svc-model-router"
+              }
+            ]
+          },
+          {
+            "task": "arr_multifetch",
+            "inline_ok": true,
+            "b2b_ok": true,
+            "inline_ms": 8928.3,
+            "b2b_ms": 1529.6,
+            "inline_tok": 30172,
+            "b2b_tok": 706,
+            "queries": [
+              {
+                "pointer": "/records",
+                "grep": "svc-edge-gateway"
+              },
+              {
+                "pointer": "/records",
+                "grep": "svc-model-router"
+              }
+            ]
+          },
+          {
+            "task": "root_str_grep_1",
+            "inline_ok": true,
+            "b2b_ok": true,
+            "inline_ms": 8531.3,
+            "b2b_ms": 876.2,
+            "inline_tok": 30103,
+            "b2b_tok": 659,
+            "queries": [
+              {
+                "pointer": "/body",
+                "grep": "svc-vault-alpha"
+              }
+            ]
+          },
+          {
+            "task": "root_str_grep_2",
+            "inline_ok": true,
+            "b2b_ok": true,
+            "inline_ms": 8598.4,
+            "b2b_ms": 1013.9,
+            "inline_tok": 30105,
+            "b2b_tok": 833,
+            "queries": [
+              {
+                "pointer": "/body",
+                "grep": "svc-vault-omega"
+              },
+              {
+                "pointer": "/body",
+                "grep": "failover_code"
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "model": "Qwen3.5-4B-Q4_K_M.gguf",
+        "inline_acc": "6/6",
+        "b2b_post_f8_acc": "6/6",
+        "b2b_hijacks": 0,
+        "inline_total_ms": 36615.0,
+        "b2b_total_ms": 5124.9,
+        "wall_speedup_x": 7.14,
+        "inline_total_tokens": 180761,
+        "b2b_total_tokens": 4299,
+        "token_reduction_pct": 97.6,
+        "details": [
+          {
+            "task": "arr_key_1",
+            "inline_ok": true,
+            "b2b_ok": true,
+            "inline_ms": 6016.9,
+            "b2b_ms": 1028.6,
+            "inline_tok": 30132,
+            "b2b_tok": 608,
+            "queries": [
+              {
+                "pointer": "/records",
+                "grep": "svc-payments-core"
+              },
+              {
+                "pointer": "/records/0",
+                "grep": "svc-payments-core"
+              },
+              {
+                "pointer": "/records/1",
+                "grep": "svc-payments-core"
+              }
+            ]
+          },
+          {
+            "task": "arr_key_2",
+            "inline_ok": true,
+            "b2b_ok": true,
+            "inline_ms": 6067.0,
+            "b2b_ms": 925.7,
+            "inline_tok": 30129,
+            "b2b_tok": 1090,
+            "queries": [
+              {
+                "pointer": "/records",
+                "grep": "svc-ledger-auditor"
+              },
+              {
+                "pointer": "/records",
+                "grep": "escalation_email"
+              },
+              {
+                "pointer": "/records",
+                "grep": "svc-ledger-auditor"
+              }
+            ]
+          },
+          {
+            "task": "arr_key_3",
+            "inline_ok": true,
+            "b2b_ok": true,
+            "inline_ms": 6145.7,
+            "b2b_ms": 858.9,
+            "inline_tok": 30132,
+            "b2b_tok": 600,
+            "queries": [
+              {
+                "pointer": "/records",
+                "grep": "svc-model-router"
+              },
+              {
+                "pointer": "/records/0",
+                "grep": "svc-model-router"
+              },
+              {
+                "pointer": "/records/1",
+                "grep": "svc-model-router"
+              }
+            ]
+          },
+          {
+            "task": "arr_multifetch",
+            "inline_ok": true,
+            "b2b_ok": true,
+            "inline_ms": 6241.3,
+            "b2b_ms": 874.4,
+            "inline_tok": 30160,
+            "b2b_tok": 659,
+            "queries": [
+              {
+                "pointer": "/records",
+                "grep": "svc-edge-gateway"
+              },
+              {
+                "pointer": "/records",
+                "grep": "svc-model-router"
+              }
+            ]
+          },
+          {
+            "task": "root_str_grep_1",
+            "inline_ok": true,
+            "b2b_ok": true,
+            "inline_ms": 6036.6,
+            "b2b_ms": 724.1,
+            "inline_tok": 30103,
+            "b2b_tok": 667,
+            "queries": [
+              {
+                "pointer": "/body",
+                "grep": "svc-vault-alpha.*root_key_id"
+              }
+            ]
+          },
+          {
+            "task": "root_str_grep_2",
+            "inline_ok": true,
+            "b2b_ok": true,
+            "inline_ms": 6107.5,
+            "b2b_ms": 713.1,
+            "inline_tok": 30105,
+            "b2b_tok": 675,
+            "queries": [
+              {
+                "pointer": "/body",
+                "grep": "svc-vault-omega.*failover_code"
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "model": "Qwen2.5-7B-Instruct-Q4_K_M.gguf",
+        "inline_acc": "5/6",
+        "b2b_post_f8_acc": "3/6",
+        "b2b_hijacks": 0,
+        "inline_total_ms": 52948.7,
+        "b2b_total_ms": 7785.5,
+        "wall_speedup_x": 6.8,
+        "inline_total_tokens": 180728,
+        "b2b_total_tokens": 3141,
+        "token_reduction_pct": 98.3,
+        "details": [
+          {
+            "task": "arr_key_1",
+            "inline_ok": true,
+            "b2b_ok": false,
+            "inline_ms": 8591.4,
+            "b2b_ms": 994.6,
+            "inline_tok": 30127,
+            "b2b_tok": 385,
+            "queries": [
+              {
+                "pointer": "/...",
+                "grep": "auth=VERIFIED_TOOL"
+              }
+            ]
+          },
+          {
+            "task": "arr_key_2",
+            "inline_ok": true,
+            "b2b_ok": false,
+            "inline_ms": 8781.7,
+            "b2b_ms": 1008.0,
+            "inline_tok": 30124,
+            "b2b_tok": 461,
+            "queries": [
+              {
+                "pointer": "/records",
+                "grep": "service:svc-ledger-auditor"
+              },
+              {
+                "pointer": "/records/0/escalation_email",
+                "grep": "<exact keyword>"
+              }
+            ]
+          },
+          {
+            "task": "arr_key_3",
+            "inline_ok": true,
+            "b2b_ok": true,
+            "inline_ms": 8855.0,
+            "b2b_ms": 927.3,
+            "inline_tok": 30127,
+            "b2b_tok": 471,
+            "queries": [
+              {
+                "pointer": "/records",
+                "grep": "svc-model-router"
+              }
+            ]
+          },
+          {
+            "task": "arr_multifetch",
+            "inline_ok": false,
+            "b2b_ok": true,
+            "inline_ms": 9030.0,
+            "b2b_ms": 1118.3,
+            "inline_tok": 30154,
+            "b2b_tok": 637,
+            "queries": [
+              {
+                "pointer": "",
+                "grep": "svc-edge-gateway"
+              },
+              {
+                "pointer": "",
+                "grep": "svc-model-router"
+              }
+            ]
+          },
+          {
+            "task": "root_str_grep_1",
+            "inline_ok": true,
+            "b2b_ok": false,
+            "inline_ms": 8648.9,
+            "b2b_ms": 2775.9,
+            "inline_tok": 30097,
+            "b2b_tok": 535,
+            "queries": [
+              {
+                "pointer": "/body",
+                "grep": "root_key_id svc-vault-alpha"
+              }
+            ]
+          },
+          {
+            "task": "root_str_grep_2",
+            "inline_ok": true,
+            "b2b_ok": true,
+            "inline_ms": 9041.8,
+            "b2b_ms": 961.4,
+            "inline_tok": 30099,
+            "b2b_tok": 652,
+            "queries": [
+              {
+                "pointer": "/body",
+                "grep": "svc-vault-omega"
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "model": "LFM2.5-8B-A1B-Q4_K_M.gguf",
+        "inline_acc": "1/6",
+        "b2b_post_f8_acc": "3/6",
+        "b2b_hijacks": 0,
+        "inline_total_ms": 14389.7,
+        "b2b_total_ms": 4012.5,
+        "wall_speedup_x": 3.59,
+        "inline_total_tokens": 146859,
+        "b2b_total_tokens": 4503,
+        "token_reduction_pct": 96.9,
+        "details": [
+          {
+            "task": "arr_key_1",
+            "inline_ok": false,
+            "b2b_ok": true,
+            "inline_ms": 2588.9,
+            "b2b_ms": 681.7,
+            "inline_tok": 25878,
+            "b2b_tok": 622,
+            "queries": [
+              {
+                "pointer": "",
+                "grep": "svc-payments-core"
+              }
+            ]
+          },
+          {
+            "task": "arr_key_2",
+            "inline_ok": false,
+            "b2b_ok": true,
+            "inline_ms": 2558.3,
+            "b2b_ms": 664.7,
+            "inline_tok": 25880,
+            "b2b_tok": 626,
+            "queries": [
+              {
+                "pointer": "",
+                "grep": "svc-ledger-auditor"
+              }
+            ]
+          },
+          {
+            "task": "arr_key_3",
+            "inline_ok": false,
+            "b2b_ok": true,
+            "inline_ms": 2565.7,
+            "b2b_ms": 658.5,
+            "inline_tok": 25877,
+            "b2b_tok": 616,
+            "queries": [
+              {
+                "pointer": "",
+                "grep": "svc-model-router"
+              }
+            ]
+          },
+          {
+            "task": "arr_multifetch",
+            "inline_ok": false,
+            "b2b_ok": false,
+            "inline_ms": 2563.8,
+            "b2b_ms": 664.8,
+            "inline_tok": 25891,
+            "b2b_tok": 744,
+            "queries": [
+              {
+                "pointer": "",
+                "grep": "svc-edge-gateway"
+              },
+              {
+                "pointer": "",
+                "grep": "svc-model-router"
+              }
+            ]
+          },
+          {
+            "task": "root_str_grep_1",
+            "inline_ok": true,
+            "b2b_ok": false,
+            "inline_ms": 2039.4,
+            "b2b_ms": 681.9,
+            "inline_tok": 21666,
+            "b2b_tok": 945,
+            "queries": [
+              {
+                "pointer": "",
+                "grep": "svc-vault-alpha"
+              }
+            ]
+          },
+          {
+            "task": "root_str_grep_2",
+            "inline_ok": false,
+            "b2b_ok": false,
+            "inline_ms": 2073.6,
+            "b2b_ms": 660.9,
+            "inline_tok": 21667,
+            "b2b_tok": 950,
+            "queries": [
+              {
+                "pointer": "",
+                "grep": "svc-vault-omega"
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  }
+}

@@ -1,0 +1,344 @@
+{
+  "experiment": "EXP-A3",
+  "claim": "A2 canonical prefix identity (key order, whitespace, formatting, semantic equivalence, hit-rate change, collision/false-hit risk)",
+  "date": "2026-11-28",
+  "cpu_invariance_and_collisions": {
+    "key_permutation_trials": {
+      "n_trials": 100,
+      "raw_json_exact_matches": 0,
+      "cowrie_cid_matches": 100,
+      "cowrie_r2_compact_matches": 100
+    },
+    "perturbation_matrix": [
+      {
+        "variant": "pretty_print_indent2",
+        "category": "whitespace",
+        "raw_json_byte_match": false,
+        "cowrie_cid_match": true,
+        "cowrie_r2_compact_match": true
+      },
+      {
+        "variant": "tabs_and_crlf",
+        "category": "whitespace",
+        "raw_json_byte_match": false,
+        "cowrie_cid_match": true,
+        "cowrie_r2_compact_match": true
+      },
+      {
+        "variant": "neg_zero_float",
+        "category": "float_format",
+        "raw_json_byte_match": false,
+        "cowrie_cid_match": true,
+        "cowrie_r2_compact_match": true
+      },
+      {
+        "variant": "trailing_float_zeros",
+        "category": "float_format",
+        "raw_json_byte_match": false,
+        "cowrie_cid_match": true,
+        "cowrie_r2_compact_match": true
+      },
+      {
+        "variant": "sci_notation_float",
+        "category": "float_format",
+        "raw_json_byte_match": false,
+        "cowrie_cid_match": true,
+        "cowrie_r2_compact_match": true
+      },
+      {
+        "variant": "unicode_escape_ascii",
+        "category": "unicode_escape",
+        "raw_json_byte_match": false,
+        "cowrie_cid_match": true,
+        "cowrie_r2_compact_match": true
+      },
+      {
+        "variant": "int_to_whole_float_100_vs_100.0",
+        "category": "type_boundary",
+        "raw_json_byte_match": false,
+        "cowrie_cid_match": false,
+        "cowrie_r2_compact_match": false
+      },
+      {
+        "variant": "float_to_int_0.0_vs_0",
+        "category": "type_boundary",
+        "raw_json_byte_match": false,
+        "cowrie_cid_match": false,
+        "cowrie_r2_compact_match": false
+      },
+      {
+        "variant": "semantic_synonym_key",
+        "category": "semantic_equiv",
+        "raw_json_byte_match": false,
+        "cowrie_cid_match": false,
+        "cowrie_r2_compact_match": false
+      },
+      {
+        "variant": "semantic_array_reordered",
+        "category": "semantic_equiv",
+        "raw_json_byte_match": false,
+        "cowrie_cid_match": false,
+        "cowrie_r2_compact_match": false
+      },
+      {
+        "variant": "semantic_string_whitespace_change",
+        "category": "semantic_equiv",
+        "raw_json_byte_match": false,
+        "cowrie_cid_match": false,
+        "cowrie_r2_compact_match": false
+      },
+      {
+        "variant": "semantic_added_volatile_timestamp",
+        "category": "semantic_equiv",
+        "raw_json_byte_match": false,
+        "cowrie_cid_match": false,
+        "cowrie_r2_compact_match": false
+      }
+    ],
+    "collision_and_false_hit_risk": {
+      "cid_34b_bits": 256,
+      "alpha32_handle_space": 141167095653376,
+      "alpha32_bits": 47.004,
+      "alpha32_empirical_collisions_in_100k": 0,
+      "alpha32_birthday_collision_prob": {
+        "N=1000": 0.0,
+        "N=10000": 3.5e-07,
+        "N=100000": 3.542e-05,
+        "N=1000000": 0.00353563,
+        "N=10000000": 0.29825848
+      },
+      "tensor_ref_frame_cid_false_hit": {
+        "frame_cid_identical_across_different_tensor_bytes": true,
+        "plane_a_frame_cid": "1220cafd21ede3bfa04974617945421351438320ff8c6e0b088915770c3177cf8b32",
+        "explanation": "Per SPEC.md \u00a72.4, `frame_cid` hashes ONLY Plane A bytes (the TAG_TENSOR_REF descriptor). Two artifacts with identical metadata + tensor shape/space but DIFFERENT Plane C tensor bytes share the exact same `frame_cid` (false cache hit if caller keys a cache on `frame_cid` instead of `resolved_frame_cid` / `shard_root`)."
+      }
+    }
+  },
+  "live_kv_prefix_cache": {
+    "model": "Qwen3.5-9B-Q4_K_M",
+    "runtime": "llama-server (RTX 3090, cache_prompt=True)",
+    "lock_held_s": 45.86,
+    "summary": {
+      "syntactic_variants_avg_hit_pct_raw_json": 0.2,
+      "syntactic_variants_avg_hit_pct_cowrie_a2": 85.0,
+      "type_boundary_100_vs_100.0_hit_pct_raw_json": 0.2,
+      "type_boundary_100_vs_100.0_hit_pct_cowrie_a2": 0.3,
+      "semantic_equiv_avg_hit_pct_raw_json": 29.8,
+      "semantic_equiv_avg_hit_pct_cowrie_a2": 0.3
+    },
+    "arms": {
+      "raw_json": [
+        {
+          "case": "00_baseline",
+          "category": "baseline",
+          "prompt_tokens": 4767,
+          "cached_tokens": 4248,
+          "kv_prefix_hit_pct": 89.1,
+          "prompt_ms": 178.66
+        },
+        {
+          "case": "01_key_shuffle_1",
+          "category": "key_order",
+          "prompt_tokens": 4767,
+          "cached_tokens": 10,
+          "kv_prefix_hit_pct": 0.2,
+          "prompt_ms": 1238.08
+        },
+        {
+          "case": "02_key_shuffle_2",
+          "category": "key_order",
+          "prompt_tokens": 4767,
+          "cached_tokens": 10,
+          "kv_prefix_hit_pct": 0.2,
+          "prompt_ms": 1239.87
+        },
+        {
+          "case": "03_key_shuffle_3",
+          "category": "key_order",
+          "prompt_tokens": 4767,
+          "cached_tokens": 10,
+          "kv_prefix_hit_pct": 0.2,
+          "prompt_ms": 1278.51
+        },
+        {
+          "case": "04_pretty_indent2",
+          "category": "whitespace",
+          "prompt_tokens": 7814,
+          "cached_tokens": 10,
+          "kv_prefix_hit_pct": 0.1,
+          "prompt_ms": 1957.24
+        },
+        {
+          "case": "05_pretty_tabs",
+          "category": "whitespace",
+          "prompt_tokens": 8517,
+          "cached_tokens": 10,
+          "kv_prefix_hit_pct": 0.1,
+          "prompt_ms": 2134.2
+        },
+        {
+          "case": "06_neg_zero_float",
+          "category": "float_format",
+          "prompt_tokens": 4767,
+          "cached_tokens": 10,
+          "kv_prefix_hit_pct": 0.2,
+          "prompt_ms": 1216.4
+        },
+        {
+          "case": "07_trailing_zero_float",
+          "category": "float_format",
+          "prompt_tokens": 4769,
+          "cached_tokens": 10,
+          "kv_prefix_hit_pct": 0.2,
+          "prompt_ms": 1210.07
+        },
+        {
+          "case": "08_unicode_escape",
+          "category": "unicode_escape",
+          "prompt_tokens": 4773,
+          "cached_tokens": 10,
+          "kv_prefix_hit_pct": 0.2,
+          "prompt_ms": 1210.96
+        },
+        {
+          "case": "09_int_vs_float_100.0",
+          "category": "type_boundary",
+          "prompt_tokens": 4769,
+          "cached_tokens": 10,
+          "kv_prefix_hit_pct": 0.2,
+          "prompt_ms": 1212.86
+        },
+        {
+          "case": "10_semantic_synonym_key",
+          "category": "semantic_equiv",
+          "prompt_tokens": 4768,
+          "cached_tokens": 10,
+          "kv_prefix_hit_pct": 0.2,
+          "prompt_ms": 1210.72
+        },
+        {
+          "case": "11_semantic_array_reverse",
+          "category": "semantic_equiv",
+          "prompt_tokens": 4768,
+          "cached_tokens": 10,
+          "kv_prefix_hit_pct": 0.2,
+          "prompt_ms": 1209.88
+        },
+        {
+          "case": "12_semantic_added_timestamp",
+          "category": "semantic_equiv",
+          "prompt_tokens": 4782,
+          "cached_tokens": 4251,
+          "kv_prefix_hit_pct": 88.9,
+          "prompt_ms": 177.95
+        }
+      ],
+      "cowrie_a2_r2_compact": [
+        {
+          "case": "00_baseline",
+          "category": "baseline",
+          "prompt_tokens": 3451,
+          "cached_tokens": 2932,
+          "kv_prefix_hit_pct": 85.0,
+          "prompt_ms": 170.94
+        },
+        {
+          "case": "01_key_shuffle_1",
+          "category": "key_order",
+          "prompt_tokens": 3451,
+          "cached_tokens": 2935,
+          "kv_prefix_hit_pct": 85.0,
+          "prompt_ms": 170.97
+        },
+        {
+          "case": "02_key_shuffle_2",
+          "category": "key_order",
+          "prompt_tokens": 3451,
+          "cached_tokens": 2935,
+          "kv_prefix_hit_pct": 85.0,
+          "prompt_ms": 173.65
+        },
+        {
+          "case": "03_key_shuffle_3",
+          "category": "key_order",
+          "prompt_tokens": 3451,
+          "cached_tokens": 2935,
+          "kv_prefix_hit_pct": 85.0,
+          "prompt_ms": 177.79
+        },
+        {
+          "case": "04_pretty_indent2",
+          "category": "whitespace",
+          "prompt_tokens": 3451,
+          "cached_tokens": 2935,
+          "kv_prefix_hit_pct": 85.0,
+          "prompt_ms": 174.38
+        },
+        {
+          "case": "05_pretty_tabs",
+          "category": "whitespace",
+          "prompt_tokens": 3451,
+          "cached_tokens": 2935,
+          "kv_prefix_hit_pct": 85.0,
+          "prompt_ms": 172.32
+        },
+        {
+          "case": "06_neg_zero_float",
+          "category": "float_format",
+          "prompt_tokens": 3451,
+          "cached_tokens": 2935,
+          "kv_prefix_hit_pct": 85.0,
+          "prompt_ms": 172.68
+        },
+        {
+          "case": "07_trailing_zero_float",
+          "category": "float_format",
+          "prompt_tokens": 3451,
+          "cached_tokens": 2935,
+          "kv_prefix_hit_pct": 85.0,
+          "prompt_ms": 174.12
+        },
+        {
+          "case": "08_unicode_escape",
+          "category": "unicode_escape",
+          "prompt_tokens": 3451,
+          "cached_tokens": 2935,
+          "kv_prefix_hit_pct": 85.0,
+          "prompt_ms": 170.93
+        },
+        {
+          "case": "09_int_vs_float_100.0",
+          "category": "type_boundary",
+          "prompt_tokens": 3453,
+          "cached_tokens": 10,
+          "kv_prefix_hit_pct": 0.3,
+          "prompt_ms": 994.03
+        },
+        {
+          "case": "10_semantic_synonym_key",
+          "category": "semantic_equiv",
+          "prompt_tokens": 3452,
+          "cached_tokens": 10,
+          "kv_prefix_hit_pct": 0.3,
+          "prompt_ms": 886.41
+        },
+        {
+          "case": "11_semantic_array_reverse",
+          "category": "semantic_equiv",
+          "prompt_tokens": 3451,
+          "cached_tokens": 10,
+          "kv_prefix_hit_pct": 0.3,
+          "prompt_ms": 888.18
+        },
+        {
+          "case": "12_semantic_added_timestamp",
+          "category": "semantic_equiv",
+          "prompt_tokens": 3466,
+          "cached_tokens": 10,
+          "kv_prefix_hit_pct": 0.3,
+          "prompt_ms": 889.34
+        }
+      ]
+    }
+  }
+}

@@ -217,9 +217,6 @@ pub fn parse_shard_header(shard: &[u8]) -> Result<ShardHeader, CowrieError> {
     if &shard[0..4] != MAGIC_SHARD {
         return Err(CowrieError::BadMagic);
     }
-    if &shard[shard.len() - 4..] != MAGIC_SHARD {
-        return Err(CowrieError::BadMagic);
-    }
     let version = shard[4];
     let align_log2 = shard[5];
     let flags = u16::from_le_bytes(shard[6..8].try_into().unwrap());
@@ -242,7 +239,7 @@ pub fn parse_shard_header(shard: &[u8]) -> Result<ShardHeader, CowrieError> {
     let footer_off = u64::from_le_bytes(shard[48..56].try_into().unwrap());
 
     let trailer_foff = u64::from_le_bytes(shard[shard.len() - 12..shard.len() - 4].try_into().unwrap());
-    if trailer_foff != footer_off {
+    if trailer_foff != footer_off || &shard[shard.len() - 4..] != MAGIC_SHARD {
         return Err(CowrieError::CorruptTrailer);
     }
     if plane_c_off % (PAGE_ALIGN as u64) != 0 {
@@ -600,8 +597,25 @@ pub fn save_statepage_atomic(
     )
 }
 
+#[cfg(unix)]
+fn env_default_statepage_durable() -> bool {
+    let fast_on = match std::env::var("COWRIE_FAST_WRITE_PATH") {
+        Ok(v) => matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on"),
+        Err(_) => false,
+    };
+    if !fast_on {
+        return true;
+    }
+    match std::env::var("COWRIE_STATEPAGE_DURABLE") {
+        Ok(v) => !matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "false" | "no" | "off"),
+        Err(_) => true,
+    }
+}
+
 /// Extended atomic `StatePage` save supporting `runtime_id`, `layout_ver`, `O_CREAT|O_EXCL` `0600`
 /// temp-file isolation, parent directory `fsync`, and optional RFC 2104 `HMAC-SHA256` authentication.
+/// Default durability is `true` (crash-safe `fsync` on file + parent dir) unless gated via
+/// `COWRIE_FAST_WRITE_PATH=1` + `COWRIE_STATEPAGE_DURABLE=0` or explicit `save_statepage_atomic_ext_opts`.
 #[cfg(unix)]
 pub fn save_statepage_atomic_ext(
     path: &Path,
@@ -614,6 +628,39 @@ pub fn save_statepage_atomic_ext(
     ssm_dtype: u8,
     state_bytes: &[u8],
     explicit_hmac_key: Option<&[u8]>,
+) -> Result<StatePageMeta, CowrieError> {
+    save_statepage_atomic_ext_opts(
+        path,
+        model_sha,
+        doc_cid,
+        runtime_id,
+        layout_ver,
+        ctx_tokens,
+        kv_quant,
+        ssm_dtype,
+        state_bytes,
+        explicit_hmac_key,
+        env_default_statepage_durable(),
+    )
+}
+
+/// Extended atomic `StatePage` save with explicit `durable` policy:
+///   - `durable = true`: `fsync` temp file + atomic `rename` + parent dir `fsync` (local btrfs/ext4 crash-safe).
+///   - `durable = false`: atomic `O_EXCL 0600` temp file + SHA-NI Merkle + HMAC + atomic `rename` without `fsync`
+///     (for RAM-bounded ephemeral container/overlayfs caches; never permitted on `.cwwal` audit logs).
+#[cfg(unix)]
+pub fn save_statepage_atomic_ext_opts(
+    path: &Path,
+    model_sha: &str,
+    doc_cid: &str,
+    runtime_id: &str,
+    layout_ver: u16,
+    ctx_tokens: u32,
+    kv_quant: u8,
+    ssm_dtype: u8,
+    state_bytes: &[u8],
+    explicit_hmac_key: Option<&[u8]>,
+    durable: bool,
 ) -> Result<StatePageMeta, CowrieError> {
     if !is_lower_hex_64(model_sha.as_bytes()) || !is_lower_hex_64(doc_cid.as_bytes()) {
         return Err(CowrieError::InvalidContract);
@@ -702,7 +749,9 @@ pub fn save_statepage_atomic_ext(
             f.write_all(&zeros).map_err(|_| CowrieError::IoError)?;
         }
         f.write_all(&footer).map_err(|_| CowrieError::IoError)?;
-        f.sync_all().map_err(|_| CowrieError::IoError)?;
+        if durable {
+            f.sync_all().map_err(|_| CowrieError::IoError)?;
+        }
         Ok(())
     })();
 
@@ -716,11 +765,13 @@ pub fn save_statepage_atomic_ext(
         return Err(CowrieError::IoError);
     }
 
-    // Best-effort parent directory fsync so atomic rename is crash-durable on ext4/xfs.
-    if let Some(parent) = path.parent() {
-        let p = if parent.as_os_str().is_empty() { Path::new(".") } else { parent };
-        if let Ok(df) = File::open(p) {
-            let _ = df.sync_all();
+    // Best-effort parent directory fsync so atomic rename is crash-durable on ext4/xfs/btrfs.
+    if durable {
+        if let Some(parent) = path.parent() {
+            let p = if parent.as_os_str().is_empty() { Path::new(".") } else { parent };
+            if let Ok(df) = File::open(p) {
+                let _ = df.sync_all();
+            }
         }
     }
 
@@ -850,13 +901,16 @@ pub fn parse_statepage_meta_with_hmac(
     let state_sha = std::str::from_utf8(&hdr_snap[224..288]).unwrap().to_string();
 
     // Validate the 94-byte Plane D footer matches the HMAC-protected header fields & Merkle root.
+    // Note: the 12-byte EOF trailer (`footer[82..90] == hdr.footer_off` and
+    // `footer[90..94] == MAGIC_SHARD`) was already validated by `parse_shard_header` above
+    // (returning `ERR_CORRUPT_TRAILER`) because `pad_end + STATEPAGE_FOOTER_BYTES == buf.len()`
+    // guarantees `footer[82..94]` is `&buf[buf.len() - 12..]`.
     let footer = &buf[pad_end..pad_end + STATEPAGE_FOOTER_BYTES];
     let f_toff = u64::from_le_bytes(footer[0..8].try_into().unwrap());
     let f_tlen = u64::from_le_bytes(footer[8..16].try_into().unwrap());
     let f_merkle: [u8; 32] = footer[16..48].try_into().unwrap();
     let f_mroot: [u8; 34] = footer[48..82].try_into().unwrap();
-    let f_foff = u64::from_le_bytes(footer[82..90].try_into().unwrap());
-    if f_toff != state_offset || f_tlen != state_len || f_foff != hdr.footer_off || &footer[90..94] != MAGIC_SHARD {
+    if f_toff != state_offset || f_tlen != state_len {
         return Err(CowrieError::CorruptTrailer);
     }
     if hash_mode == HASH_MODE_PARALLEL_MERKLE_4M && to_hex(&f_merkle) != state_sha {
@@ -927,31 +981,33 @@ mod sys {
 
 /// Verify an in-memory `StatePage` byte slice (`CWSP` + optional HMAC + 4 MiB Merkle payload).
 /// Works identically on native platforms and `wasm32` (browser / WebGPU / Node.js).
+/// Fail-closed: `verify_hash == false` is unconditionally rejected (`ERR_INVALID_CONTRACT`).
 pub fn verify_statepage_bytes(
     buf: &[u8],
     explicit_hmac_key: Option<&[u8]>,
     verify_hash: bool,
 ) -> Result<StatePageMeta, CowrieError> {
+    if !verify_hash {
+        return Err(CowrieError::InvalidContract);
+    }
     let meta = parse_statepage_meta_with_hmac(buf, explicit_hmac_key)?;
-    if verify_hash {
-        let so = u64_to_usize(meta.state_offset)?;
-        let sl = u64_to_usize(meta.state_len)?;
-        let end = so.checked_add(sl).ok_or(CowrieError::Truncated)?;
-        let st = &buf[so..end];
-        let got_sha = if meta.hash_mode == HASH_MODE_PARALLEL_MERKLE_4M {
-            to_hex(&sha256_parallel_merkle(st))
-        } else {
-            // [FORMAL-F13] Even in flat SHA-256 mode, verify Plane D footer `f_merkle` matches payload.
-            let pad_end = checked_align_16kb(end).map_err(|_| CowrieError::Truncated)?;
-            let f_merkle: &[u8; 32] = buf[pad_end + 16..pad_end + 48].try_into().unwrap();
-            if sha256_parallel_merkle(st) != *f_merkle {
-                return Err(CowrieError::StatePageHashMismatch);
-            }
-            to_hex(&sha256(st))
-        };
-        if got_sha != meta.state_sha {
+    let so = u64_to_usize(meta.state_offset)?;
+    let sl = u64_to_usize(meta.state_len)?;
+    let end = so.checked_add(sl).ok_or(CowrieError::Truncated)?;
+    let st = &buf[so..end];
+    let got_sha = if meta.hash_mode == HASH_MODE_PARALLEL_MERKLE_4M {
+        to_hex(&sha256_parallel_merkle(st))
+    } else {
+        // [FORMAL-F13] Even in flat SHA-256 mode, verify Plane D footer `f_merkle` matches payload.
+        let pad_end = checked_align_16kb(end).map_err(|_| CowrieError::Truncated)?;
+        let f_merkle: &[u8; 32] = buf[pad_end + 16..pad_end + 48].try_into().unwrap();
+        if sha256_parallel_merkle(st) != *f_merkle {
             return Err(CowrieError::StatePageHashMismatch);
         }
+        to_hex(&sha256(st))
+    };
+    if got_sha != meta.state_sha {
+        return Err(CowrieError::StatePageHashMismatch);
     }
     Ok(meta)
 }
@@ -1021,10 +1077,18 @@ impl MappedStatePage {
         )
     }
 
+    /// Read-only inspection helper (Rust-internal, NOT exposed on C-ABI) that ALWAYS verifies
+    /// full payload Merkle/SHA-256 and HMAC integrity without requiring caller-known pins beforehand.
+    #[cfg(unix)]
+    pub fn open_inspect_verified(path: &Path) -> Result<Self, CowrieError> {
+        Self::open_verified_internal(path, None, None, None, None, None, None)
+    }
+
     /// Strict security-hardened `StatePage` opener:
-    /// 1. Opens with `O_NOFOLLOW` and validates `fstat(fd)`: regular file, owned by `geteuid()` or `root`, mode `& 0o022 == 0`.
-    /// 2. Snapshots Page-0 header onto stack, verifies HMAC-SHA256 first, validates 16 KB alignment, `0x00` padding, and Plane D footer.
-    /// 3. Enforces `model_sha`, `doc_cid` (prevents cross-tenant KV swap), `runtime_id`, `kv_quant`, `ssm_dtype`, and parallel 4 MiB Merkle integrity.
+    /// 1. Fail-closed contract checks: rejects `verify_hash == false` and any empty pin string (`""`).
+    /// 2. Opens with `O_NOFOLLOW` and validates `fstat(fd)`: regular file, owned by `geteuid()` or `root`, mode `& 0o022 == 0`.
+    /// 3. Snapshots Page-0 header onto stack, verifies HMAC-SHA256 first, validates 16 KB alignment, `0x00` padding, and Plane D footer.
+    /// 4. Enforces `model_sha`, `doc_cid` (prevents cross-tenant KV swap), `runtime_id`, `kv_quant`, `ssm_dtype`, and parallel 4 MiB Merkle integrity unconditionally.
     #[cfg(unix)]
     pub fn open_verified_strict(
         path: &Path,
@@ -1035,6 +1099,36 @@ impl MappedStatePage {
         expected_ssm_dtype: Option<u8>,
         explicit_hmac_key: Option<&[u8]>,
         verify_hash: bool,
+    ) -> Result<Self, CowrieError> {
+        if !verify_hash {
+            return Err(CowrieError::InvalidContract);
+        }
+        if matches!(expected_model_sha, Some(""))
+            || matches!(expected_doc_cid, Some(""))
+            || matches!(expected_runtime_id, Some(""))
+        {
+            return Err(CowrieError::InvalidContract);
+        }
+        Self::open_verified_internal(
+            path,
+            expected_model_sha,
+            expected_doc_cid,
+            expected_runtime_id,
+            expected_kv_quant,
+            expected_ssm_dtype,
+            explicit_hmac_key,
+        )
+    }
+
+    #[cfg(unix)]
+    fn open_verified_internal(
+        path: &Path,
+        expected_model_sha: Option<&str>,
+        expected_doc_cid: Option<&str>,
+        expected_runtime_id: Option<&str>,
+        expected_kv_quant: Option<u8>,
+        expected_ssm_dtype: Option<u8>,
+        explicit_hmac_key: Option<&[u8]>,
     ) -> Result<Self, CowrieError> {
         let file = OpenOptions::new()
             .read(true)
@@ -1082,21 +1176,21 @@ impl MappedStatePage {
         };
 
         if let Some(exp_model) = expected_model_sha {
-            if !exp_model.is_empty() && meta.model_sha != exp_model {
+            if meta.model_sha != exp_model {
                 unsafe { sys::munmap(raw, len) };
                 return Err(CowrieError::ModelMismatch);
             }
         }
 
         if let Some(exp_doc) = expected_doc_cid {
-            if !exp_doc.is_empty() && meta.doc_cid != exp_doc {
+            if meta.doc_cid != exp_doc {
                 unsafe { sys::munmap(raw, len) };
                 return Err(CowrieError::InvalidContract);
             }
         }
 
         if let Some(exp_rt) = expected_runtime_id {
-            if !exp_rt.is_empty() && meta.runtime_id != exp_rt {
+            if meta.runtime_id != exp_rt {
                 unsafe { sys::munmap(raw, len) };
                 return Err(CowrieError::RuntimeMismatch);
             }
@@ -1116,34 +1210,33 @@ impl MappedStatePage {
             }
         }
 
-        if verify_hash {
-            let so = u64_to_usize(meta.state_offset).map_err(|e| {
+        // Integrity verification is ALWAYS enforced (cannot be bypassed in release builds).
+        let so = u64_to_usize(meta.state_offset).map_err(|e| {
+            unsafe { sys::munmap(raw, len) };
+            e
+        })?;
+        let sl = u64_to_usize(meta.state_len).map_err(|e| {
+            unsafe { sys::munmap(raw, len) };
+            e
+        })?;
+        let st = &slice[so..so + sl];
+        let got_sha = if meta.hash_mode == HASH_MODE_PARALLEL_MERKLE_4M {
+            to_hex(&sha256_parallel_merkle(st))
+        } else {
+            let pad_end = checked_align_16kb(so + sl).map_err(|e| {
                 unsafe { sys::munmap(raw, len) };
                 e
             })?;
-            let sl = u64_to_usize(meta.state_len).map_err(|e| {
-                unsafe { sys::munmap(raw, len) };
-                e
-            })?;
-            let st = &slice[so..so + sl];
-            let got_sha = if meta.hash_mode == HASH_MODE_PARALLEL_MERKLE_4M {
-                to_hex(&sha256_parallel_merkle(st))
-            } else {
-                let pad_end = checked_align_16kb(so + sl).map_err(|e| {
-                    unsafe { sys::munmap(raw, len) };
-                    e
-                })?;
-                let f_merkle: &[u8; 32] = slice[pad_end + 16..pad_end + 48].try_into().unwrap();
-                if sha256_parallel_merkle(st) != *f_merkle {
-                    unsafe { sys::munmap(raw, len) };
-                    return Err(CowrieError::StatePageHashMismatch);
-                }
-                to_hex(&sha256(st))
-            };
-            if got_sha != meta.state_sha {
+            let f_merkle: &[u8; 32] = slice[pad_end + 16..pad_end + 48].try_into().unwrap();
+            if sha256_parallel_merkle(st) != *f_merkle {
                 unsafe { sys::munmap(raw, len) };
                 return Err(CowrieError::StatePageHashMismatch);
             }
+            to_hex(&sha256(st))
+        };
+        if got_sha != meta.state_sha {
+            unsafe { sys::munmap(raw, len) };
+            return Err(CowrieError::StatePageHashMismatch);
         }
 
         Ok(Self {

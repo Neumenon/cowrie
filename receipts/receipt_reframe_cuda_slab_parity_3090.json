@@ -1,0 +1,126 @@
+{
+  "experiment": "REFRAME-W2-CUDA-SLAB-PARITY",
+  "date": "2026-11-29T09:53:01-0600",
+  "gpu": "NVIDIA GeForce RTX 3090",
+  "engine": "PyTorch CUDA + CowrieKVConnectorV1 + libcowrie_core.so",
+  "filesystem": "btrfs (/home/omen)",
+  "baseline": "COWRIE_FAST_WRITE_PATH=0 (3-copy synchronous staging + durable=True)",
+  "sample": "3 KV layouts (mla_4d 225MB, 2_blocks_first, blocks_2_first), steady-state slab reuse",
+  "cases": [
+    {
+      "case": "mla_4d_glm47_4k_225mb",
+      "layout": "mla_4d",
+      "n_layers": 47,
+      "n_tokens": 4160,
+      "state_bytes": 225239040,
+      "legacy_off": {
+        "fg_ms": 247.207,
+        "total_wall_ms": 496.187,
+        "bg_save_ms": 250.35,
+        "payload_sha256": "531a898f16440de34540ef552c11bcfebe042073d6c7f1585bae99d9858b114c",
+        "merkle_sha": "a8617b1b9149db44ca5b768972d83e27206fbc16d75bda769bed6b4b5bdc714f",
+        "nbytes": 225239040,
+        "bg_mb_s": 899.7
+      },
+      "fast_on_durable_true": {
+        "fg_ms": 5.124,
+        "total_wall_ms": 251.8,
+        "bg_save_ms": 246.434,
+        "payload_sha256": "531a898f16440de34540ef552c11bcfebe042073d6c7f1585bae99d9858b114c",
+        "merkle_sha": "a8617b1b9149db44ca5b768972d83e27206fbc16d75bda769bed6b4b5bdc714f",
+        "nbytes": 225239040,
+        "bg_mb_s": 914.0
+      },
+      "fast_on_durable_false": {
+        "fg_ms": 6.255,
+        "total_wall_ms": 123.336,
+        "bg_save_ms": 116.992,
+        "payload_sha256": "531a898f16440de34540ef552c11bcfebe042073d6c7f1585bae99d9858b114c",
+        "merkle_sha": "a8617b1b9149db44ca5b768972d83e27206fbc16d75bda769bed6b4b5bdc714f",
+        "nbytes": 225239040,
+        "bg_mb_s": 1925.3
+      },
+      "fg_speedup_durable_x": 48.24,
+      "fg_speedup_nodurable_x": 39.52,
+      "bit_exact_parity_durable": true,
+      "bit_exact_parity_nodurable": true
+    },
+    {
+      "case": "gqa_2_blocks_first_4k",
+      "layout": "2_blocks_first",
+      "n_layers": 16,
+      "n_tokens": 2048,
+      "state_bytes": 67108864,
+      "legacy_off": {
+        "fg_ms": 40.018,
+        "total_wall_ms": 118.555,
+        "bg_save_ms": 75.709,
+        "payload_sha256": "3bb3de75259dba1e0e85a5fe8e5e5212520b5cdffb04d82fdac303ab038be62b",
+        "merkle_sha": "384243ed0c0cf2f4d3fed9376c5355c2f6d63fd170f752e62a243dead0c6718d",
+        "nbytes": 67108864,
+        "bg_mb_s": 886.4
+      },
+      "fast_on_durable_true": {
+        "fg_ms": 2.377,
+        "total_wall_ms": 78.402,
+        "bg_save_ms": 75.837,
+        "payload_sha256": "3bb3de75259dba1e0e85a5fe8e5e5212520b5cdffb04d82fdac303ab038be62b",
+        "merkle_sha": "384243ed0c0cf2f4d3fed9376c5355c2f6d63fd170f752e62a243dead0c6718d",
+        "nbytes": 67108864,
+        "bg_mb_s": 884.9
+      },
+      "fast_on_durable_false": {
+        "fg_ms": 2.393,
+        "total_wall_ms": 37.705,
+        "bg_save_ms": 35.246,
+        "payload_sha256": "3bb3de75259dba1e0e85a5fe8e5e5212520b5cdffb04d82fdac303ab038be62b",
+        "merkle_sha": "384243ed0c0cf2f4d3fed9376c5355c2f6d63fd170f752e62a243dead0c6718d",
+        "nbytes": 67108864,
+        "bg_mb_s": 1904.0
+      },
+      "fg_speedup_durable_x": 16.84,
+      "fg_speedup_nodurable_x": 16.72,
+      "bit_exact_parity_durable": true,
+      "bit_exact_parity_nodurable": true
+    },
+    {
+      "case": "gqa_blocks_2_first_4k",
+      "layout": "blocks_2_first",
+      "n_layers": 16,
+      "n_tokens": 2048,
+      "state_bytes": 67108864,
+      "legacy_off": {
+        "fg_ms": 35.615,
+        "total_wall_ms": 114.224,
+        "bg_save_ms": 75.785,
+        "payload_sha256": "29a2042e453d2be70fe84c71edffffcc8d2925444003e47e11cf4b711953b084",
+        "merkle_sha": "acc2740f6b904e98a019950d30d2723c5b4e2a2e18a8a62e4b445f82141fe59c",
+        "nbytes": 67108864,
+        "bg_mb_s": 885.5
+      },
+      "fast_on_durable_true": {
+        "fg_ms": 2.481,
+        "total_wall_ms": 82.557,
+        "bg_save_ms": 79.909,
+        "payload_sha256": "29a2042e453d2be70fe84c71edffffcc8d2925444003e47e11cf4b711953b084",
+        "merkle_sha": "acc2740f6b904e98a019950d30d2723c5b4e2a2e18a8a62e4b445f82141fe59c",
+        "nbytes": 67108864,
+        "bg_mb_s": 839.8
+      },
+      "fast_on_durable_false": {
+        "fg_ms": 2.394,
+        "total_wall_ms": 42.336,
+        "bg_save_ms": 39.781,
+        "payload_sha256": "29a2042e453d2be70fe84c71edffffcc8d2925444003e47e11cf4b711953b084",
+        "merkle_sha": "acc2740f6b904e98a019950d30d2723c5b4e2a2e18a8a62e4b445f82141fe59c",
+        "nbytes": 67108864,
+        "bg_mb_s": 1687.0
+      },
+      "fg_speedup_durable_x": 14.36,
+      "fg_speedup_nodurable_x": 14.88,
+      "bit_exact_parity_durable": true,
+      "bit_exact_parity_nodurable": true
+    }
+  ],
+  "verdict": "PASS"
+}

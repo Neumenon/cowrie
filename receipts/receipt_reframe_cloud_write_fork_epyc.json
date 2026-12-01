@@ -1,0 +1,71 @@
+{
+  "experiment": "REFRAME-CLOUD-WRITE-AND-FORK-EPYC",
+  "date": "2026-11-29T16:01:57+0000",
+  "cpu_count": 48,
+  "payload_bytes_3shards": 679182336,
+  "filesystem_write_matrix": {
+    "overlayfs": {
+      "durable_true": {
+        "save_1t_ms": 2198.86,
+        "save_1t_mb_s": 308.9,
+        "save_3t_wall_ms": 2094.15,
+        "save_3t_mb_s": 324.3
+      },
+      "durable_false": {
+        "save_1t_ms": 226.73,
+        "save_1t_mb_s": 2995.6,
+        "save_3t_wall_ms": 97.85,
+        "save_3t_mb_s": 6941.3
+      }
+    },
+    "tmpfs_devshm": {
+      "durable_true": {
+        "save_1t_ms": 164.31,
+        "save_1t_mb_s": 4133.5,
+        "save_3t_wall_ms": 81.5,
+        "save_3t_mb_s": 8333.8
+      },
+      "durable_false": {
+        "save_1t_ms": 166.69,
+        "save_1t_mb_s": 4074.6,
+        "save_3t_wall_ms": 77.98,
+        "save_3t_mb_s": 8709.2
+      }
+    }
+  },
+  "post_fork_shani_pool": [
+    {
+      "geometry": "llama31_8b_4k",
+      "state_bytes": 158334976,
+      "parent_warm_median_ms": 8.885,
+      "fork_legacy_off_median_ms": 87.457,
+      "fork_reinit_on_median_ms": 12.836,
+      "legacy_cliff_vs_parent_x": 9.84,
+      "fixed_ratio_vs_parent_x": 1.44,
+      "speedup_on_vs_off_x": 6.81,
+      "merkle_parity_on": true
+    },
+    {
+      "geometry": "qwen35_9b_4k",
+      "state_bytes": 188743680,
+      "parent_warm_median_ms": 10.293,
+      "fork_legacy_off_median_ms": 104.165,
+      "fork_reinit_on_median_ms": 13.07,
+      "legacy_cliff_vs_parent_x": 10.12,
+      "fixed_ratio_vs_parent_x": 1.27,
+      "speedup_on_vs_off_x": 7.97,
+      "merkle_parity_on": true
+    },
+    {
+      "geometry": "glm47_mla_4k",
+      "state_bytes": 225247232,
+      "parent_warm_median_ms": 10.557,
+      "fork_legacy_off_median_ms": 124.587,
+      "fork_reinit_on_median_ms": 15.691,
+      "legacy_cliff_vs_parent_x": 11.8,
+      "fixed_ratio_vs_parent_x": 1.49,
+      "speedup_on_vs_off_x": 7.94,
+      "merkle_parity_on": true
+    }
+  ]
+}

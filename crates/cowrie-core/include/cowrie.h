@@ -85,6 +85,7 @@ int cowrie_query_frame_slice(
 
 /* Plane C/D: 16 KB CWRF shard verification (Plane A + Plane C Merkle) & causal taint */
 int     cowrie_shard_pack_single(const uint8_t* frame_data, size_t frame_len, CowrieBuf* out_buf);
+int     cowrie_shard_pack_many(const uint8_t* const* frame_ptrs, const size_t* frame_lens, size_t frame_count, CowrieBuf* out_buf);
 int     cowrie_shard_verify(const uint8_t* shard_data, size_t shard_len, uint8_t* out_root_34);
 int     cowrie_shard_resolved_frame_cid(const uint8_t* shard_data, size_t shard_len, size_t frame_idx, uint8_t* out_cid_34);
 int     cowrie_statepage_verify_bytes(const uint8_t* data, size_t len, const uint8_t* hmac_key, size_t hmac_len, uint8_t verify_hash, uint32_t* out_ctx_tokens);
@@ -118,6 +119,20 @@ int cowrie_statepage_save_ext(
     uint8_t        ssm_dtype,
     const uint8_t* state_data,
     size_t         state_len
+);
+
+int cowrie_statepage_save_ext_opts(
+    const char*    path_cstr,
+    const char*    model_sha_cstr,
+    const char*    doc_cid_cstr,
+    const char*    runtime_id_cstr,
+    uint16_t       layout_ver,
+    uint32_t       ctx_tokens,
+    uint8_t        kv_quant,
+    uint8_t        ssm_dtype,
+    const uint8_t* state_data,
+    size_t         state_len,
+    uint8_t        durable
 );
 
 int cowrie_statepage_open(
@@ -188,8 +203,52 @@ int cowrie_ivf_search_trusted(
 );
 void cowrie_ivf_close(CowrieIvfHandle* handle);
 
-/* Plane D: RFC 8032 Ed25519 owner-declassification signatures (`COWRIE_DECLASSIFY_V1`) */
+/* Plane D: RFC 8032 Ed25519 Capability Tokens V2 (`COWRIE_CAP_V2`) + offline EvidenceBundle verifier */
 int cowrie_ed25519_pubkey(const uint8_t* seed_32, uint8_t* out_pubkey_32);
+int cowrie_ed25519_sign_msg(const uint8_t* seed_32, const uint8_t* msg, size_t msg_len, uint8_t* out_sig_64);
+int cowrie_ed25519_verify_msg(const uint8_t* pubkey_32, const uint8_t* msg, size_t msg_len, const uint8_t* sig_64);
+int cowrie_evidence_verify_bundle(
+    const uint8_t* bundle_ptr,
+    size_t         bundle_len,
+    const uint8_t* root_pubkey_32,
+    const uint8_t* expected_merkle_34_or_null,
+    CowrieBuf*     out_json
+);
+int cowrie_canonical_args_hash(const uint8_t* args_json_utf8, size_t args_json_len, uint8_t* out_hash_32);
+int cowrie_cap_v2_sign(
+    const uint8_t* seed_32,
+    const uint8_t* target_cid_34,
+    uint8_t        action_code,
+    const uint8_t* tool_utf8,
+    size_t         tool_len,
+    const uint8_t* args_hash_32,
+    const uint8_t* dest_utf8,
+    size_t         dest_len,
+    const uint8_t* sess_utf8,
+    size_t         sess_len,
+    uint64_t       issued_at_unix_secs,
+    uint64_t       expiry_unix_secs,
+    const uint8_t* nonce_16,
+    uint8_t*       out_sig_64
+);
+int cowrie_cap_v2_verify(
+    const uint8_t* pubkey_32,
+    const uint8_t* target_cid_34,
+    uint8_t        action_code,
+    const uint8_t* tool_utf8,
+    size_t         tool_len,
+    const uint8_t* args_hash_32,
+    const uint8_t* dest_utf8,
+    size_t         dest_len,
+    const uint8_t* sess_utf8,
+    size_t         sess_len,
+    uint64_t       issued_at_unix_secs,
+    uint64_t       expiry_unix_secs,
+    const uint8_t* nonce_16,
+    const uint8_t* sig_64,
+    uint64_t       now_unix_secs,
+    uint64_t       max_ttl_secs
+);
 int cowrie_declassify_sign(
     const uint8_t* seed_32,
     const uint8_t* target_cid_34,

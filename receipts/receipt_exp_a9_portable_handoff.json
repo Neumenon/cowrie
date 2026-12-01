@@ -1,0 +1,541 @@
+{
+  "experiment": "EXP-A9",
+  "claim": "Portable device handoff (4K/32K/128K state size, NVMe load time, phone-class links, viability today)",
+  "date": "2026-11-28",
+  "nvme_measured_qwen35_9b_q4_0": {
+    "4096": {
+      "measured_nvme_save_ms": 90.15,
+      "measured_nvme_cold_verify_ms": 25.13,
+      "measured_nvme_warm_verify_ms": 5.97,
+      "measured_nvme_cold_mb_s": 3610.0
+    },
+    "32768": {
+      "measured_nvme_save_ms": 364.62,
+      "measured_nvme_cold_verify_ms": 86.29,
+      "measured_nvme_warm_verify_ms": 24.4,
+      "measured_nvme_cold_mb_s": 4113.5
+    },
+    "131072": {
+      "measured_nvme_save_ms": 1425.74,
+      "measured_nvme_cold_verify_ms": 524.98,
+      "measured_nvme_warm_verify_ms": 170.42,
+      "measured_nvme_cold_mb_s": 2401.9
+    }
+  },
+  "text_retransfer_baseline": {
+    "4096": {
+      "raw_text_bytes": 17172,
+      "zlib_text_bytes": 736,
+      "transfer_ms_5g_100mbps": 0.06,
+      "transfer_ms_4g_20mbps": 0.29
+    },
+    "32768": {
+      "raw_text_bytes": 138996,
+      "zlib_text_bytes": 3813,
+      "transfer_ms_5g_100mbps": 0.31,
+      "transfer_ms_4g_20mbps": 1.53
+    },
+    "131072": {
+      "raw_text_bytes": 556632,
+      "zlib_text_bytes": 14060,
+      "transfer_ms_5g_100mbps": 1.12,
+      "transfer_ms_4g_20mbps": 5.62
+    }
+  },
+  "prefill_reference_seconds_forecast_and_measured": {
+    "4096": {
+      "cloud_blackwell_s": 0.16,
+      "workstation_3090_s": 0.85,
+      "phone_local_350toks_s": 11.7
+    },
+    "32768": {
+      "cloud_blackwell_s": 1.6,
+      "workstation_3090_s": 8.5,
+      "phone_local_350toks_s": 93.6
+    },
+    "131072": {
+      "cloud_blackwell_s": 14.0,
+      "workstation_3090_s": 45.0,
+      "phone_local_350toks_s": 374.5
+    }
+  },
+  "phone_links": {
+    "4g_lte_20mbps": {
+      "mbps": 20.0,
+      "mb_s": 2.5
+    },
+    "5g_typical_100mbps": {
+      "mbps": 100.0,
+      "mb_s": 12.5
+    },
+    "wifi6_400mbps": {
+      "mbps": 400.0,
+      "mb_s": 50.0
+    },
+    "usbc_5gbps_eff": {
+      "mbps": 3600.0,
+      "mb_s": 450.0
+    }
+  },
+  "viability_verdict_today": {
+    "overall": "NOT_VIABLE_OVER_CELLULAR_OR_CROSS_RUNTIME_TODAY",
+    "why_not_viable_broadly": [
+      "1. Bandwidth asymmetry vs compressed text: a 32K Qwen3.5-9B Q4_0 StatePage is 355 MB (28.4 s over 100 Mbps 5G, 142 s over 4G LTE) vs ~20 KB compressed text + 1.6 s cloud prefill \u2014 17x SLOWER than resending text to a cloud GPU!",
+      "2. Cross-runtime incompatibility (EXP-A7): a server running vLLM cannot hand a CWSP KV shard to a phone/laptop running llama.cpp or Apple MLX; both endpoints must share identical weights, runtime, and kv_quant.",
+      "3. 128K RAM ceiling: 128K FP16 GQA (16.8 GB) or even Qwen3.5-9B FP16 (4.35 GB) exceeds mobile RAM budgets alongside weights."
+    ],
+    "narrow_niche_where_viable": "Same-runtime LAN/Wi-Fi 6/USB-C handoff (e.g., workstation llama.cpp -> laptop/tablet llama.cpp running the EXACT same Q4_0 GGUF at 4K-32K context, where 91-355 MB transfers in 1.8-7.1 s on 400 Mbps Wi-Fi 6 vs 12-94 s local phone/edge prefill) \u2014 AND Plane A canonical COWR/R0-R2 session memory handoff (kilobytes, universally portable across WASM/iOS/Android/cloud)."
+  },
+  "matrix": [
+    {
+      "model_geometry": "qwen35_9b_q4_0",
+      "label": "Qwen3.5-9B Hybrid (Q4_0 KV + F32 SSM)",
+      "ctx_tokens": 4096,
+      "state_bytes": 90716492,
+      "state_mb": 90.72,
+      "state_gb": 0.091,
+      "nvme_measured": {
+        "measured_nvme_save_ms": 90.15,
+        "measured_nvme_cold_verify_ms": 25.13,
+        "measured_nvme_warm_verify_ms": 5.97,
+        "measured_nvme_cold_mb_s": 3610.0
+      },
+      "est_phone_ufs4_verify_load_s": 0.076,
+      "link_transfer_s": {
+        "4g_lte_20mbps": 36.29,
+        "5g_typical_100mbps": 7.26,
+        "wifi6_400mbps": 1.81,
+        "usbc_5gbps_eff": 0.2
+      },
+      "text_retransfer_zlib_kb": 0.7,
+      "vs_cloud_prefill_on_5g": {
+        "state_handoff_s": 7.34,
+        "text_plus_cloud_prefill_s": 0.16,
+        "state_faster_than_cloud_recompute": false
+      },
+      "vs_phone_local_prefill_on_5g": {
+        "state_handoff_s": 7.34,
+        "text_plus_phone_prefill_s": 11.7,
+        "state_faster_than_phone_recompute": true
+      },
+      "fits_8gb_phone_ram_budget": true,
+      "cross_runtime_blocker": "YES \u2014 vLLM/CUDA StatePages are NOT binary-compatible with llama.cpp/MLX (ERR_RUNTIME_MISMATCH); handoff only works if BOTH devices run identical model weights + identical runtime + identical kv_quant."
+    },
+    {
+      "model_geometry": "qwen35_9b_q4_0",
+      "label": "Qwen3.5-9B Hybrid (Q4_0 KV + F32 SSM)",
+      "ctx_tokens": 32768,
+      "state_bytes": 354957644,
+      "state_mb": 354.96,
+      "state_gb": 0.355,
+      "nvme_measured": {
+        "measured_nvme_save_ms": 364.62,
+        "measured_nvme_cold_verify_ms": 86.29,
+        "measured_nvme_warm_verify_ms": 24.4,
+        "measured_nvme_cold_mb_s": 4113.5
+      },
+      "est_phone_ufs4_verify_load_s": 0.296,
+      "link_transfer_s": {
+        "4g_lte_20mbps": 141.98,
+        "5g_typical_100mbps": 28.4,
+        "wifi6_400mbps": 7.1,
+        "usbc_5gbps_eff": 0.79
+      },
+      "text_retransfer_zlib_kb": 3.7,
+      "vs_cloud_prefill_on_5g": {
+        "state_handoff_s": 28.7,
+        "text_plus_cloud_prefill_s": 1.6,
+        "state_faster_than_cloud_recompute": false
+      },
+      "vs_phone_local_prefill_on_5g": {
+        "state_handoff_s": 28.7,
+        "text_plus_phone_prefill_s": 93.6,
+        "state_faster_than_phone_recompute": true
+      },
+      "fits_8gb_phone_ram_budget": true,
+      "cross_runtime_blocker": "YES \u2014 vLLM/CUDA StatePages are NOT binary-compatible with llama.cpp/MLX (ERR_RUNTIME_MISMATCH); handoff only works if BOTH devices run identical model weights + identical runtime + identical kv_quant."
+    },
+    {
+      "model_geometry": "qwen35_9b_q4_0",
+      "label": "Qwen3.5-9B Hybrid (Q4_0 KV + F32 SSM)",
+      "ctx_tokens": 131072,
+      "state_bytes": 1260927308,
+      "state_mb": 1260.93,
+      "state_gb": 1.261,
+      "nvme_measured": {
+        "measured_nvme_save_ms": 1425.74,
+        "measured_nvme_cold_verify_ms": 524.98,
+        "measured_nvme_warm_verify_ms": 170.42,
+        "measured_nvme_cold_mb_s": 2401.9
+      },
+      "est_phone_ufs4_verify_load_s": 1.051,
+      "link_transfer_s": {
+        "4g_lte_20mbps": 504.37,
+        "5g_typical_100mbps": 100.87,
+        "wifi6_400mbps": 25.22,
+        "usbc_5gbps_eff": 2.8
+      },
+      "text_retransfer_zlib_kb": 13.7,
+      "vs_cloud_prefill_on_5g": {
+        "state_handoff_s": 101.92,
+        "text_plus_cloud_prefill_s": 14.0,
+        "state_faster_than_cloud_recompute": false
+      },
+      "vs_phone_local_prefill_on_5g": {
+        "state_handoff_s": 101.92,
+        "text_plus_phone_prefill_s": 374.5,
+        "state_faster_than_phone_recompute": true
+      },
+      "fits_8gb_phone_ram_budget": true,
+      "cross_runtime_blocker": "YES \u2014 vLLM/CUDA StatePages are NOT binary-compatible with llama.cpp/MLX (ERR_RUNTIME_MISMATCH); handoff only works if BOTH devices run identical model weights + identical runtime + identical kv_quant."
+    },
+    {
+      "model_geometry": "qwen35_9b_fp16",
+      "label": "Qwen3.5-9B Hybrid (FP16 KV + F32 SSM)",
+      "ctx_tokens": 4096,
+      "state_bytes": 187185484,
+      "state_mb": 187.19,
+      "state_gb": 0.187,
+      "nvme_measured": null,
+      "est_phone_ufs4_verify_load_s": 0.156,
+      "link_transfer_s": {
+        "4g_lte_20mbps": 74.87,
+        "5g_typical_100mbps": 14.97,
+        "wifi6_400mbps": 3.74,
+        "usbc_5gbps_eff": 0.42
+      },
+      "text_retransfer_zlib_kb": 0.7,
+      "vs_cloud_prefill_on_5g": {
+        "state_handoff_s": 15.13,
+        "text_plus_cloud_prefill_s": 0.16,
+        "state_faster_than_cloud_recompute": false
+      },
+      "vs_phone_local_prefill_on_5g": {
+        "state_handoff_s": 15.13,
+        "text_plus_phone_prefill_s": 11.7,
+        "state_faster_than_phone_recompute": false
+      },
+      "fits_8gb_phone_ram_budget": true,
+      "cross_runtime_blocker": "YES \u2014 vLLM/CUDA StatePages are NOT binary-compatible with llama.cpp/MLX (ERR_RUNTIME_MISMATCH); handoff only works if BOTH devices run identical model weights + identical runtime + identical kv_quant."
+    },
+    {
+      "model_geometry": "qwen35_9b_fp16",
+      "label": "Qwen3.5-9B Hybrid (FP16 KV + F32 SSM)",
+      "ctx_tokens": 32768,
+      "state_bytes": 1126709580,
+      "state_mb": 1126.71,
+      "state_gb": 1.127,
+      "nvme_measured": null,
+      "est_phone_ufs4_verify_load_s": 0.939,
+      "link_transfer_s": {
+        "4g_lte_20mbps": 450.68,
+        "5g_typical_100mbps": 90.14,
+        "wifi6_400mbps": 22.53,
+        "usbc_5gbps_eff": 2.5
+      },
+      "text_retransfer_zlib_kb": 3.7,
+      "vs_cloud_prefill_on_5g": {
+        "state_handoff_s": 91.08,
+        "text_plus_cloud_prefill_s": 1.6,
+        "state_faster_than_cloud_recompute": false
+      },
+      "vs_phone_local_prefill_on_5g": {
+        "state_handoff_s": 91.08,
+        "text_plus_phone_prefill_s": 93.6,
+        "state_faster_than_phone_recompute": true
+      },
+      "fits_8gb_phone_ram_budget": true,
+      "cross_runtime_blocker": "YES \u2014 vLLM/CUDA StatePages are NOT binary-compatible with llama.cpp/MLX (ERR_RUNTIME_MISMATCH); handoff only works if BOTH devices run identical model weights + identical runtime + identical kv_quant."
+    },
+    {
+      "model_geometry": "qwen35_9b_fp16",
+      "label": "Qwen3.5-9B Hybrid (FP16 KV + F32 SSM)",
+      "ctx_tokens": 131072,
+      "state_bytes": 4347935052,
+      "state_mb": 4347.94,
+      "state_gb": 4.348,
+      "nvme_measured": null,
+      "est_phone_ufs4_verify_load_s": 3.623,
+      "link_transfer_s": {
+        "4g_lte_20mbps": 1739.17,
+        "5g_typical_100mbps": 347.83,
+        "wifi6_400mbps": 86.96,
+        "usbc_5gbps_eff": 9.66
+      },
+      "text_retransfer_zlib_kb": 13.7,
+      "vs_cloud_prefill_on_5g": {
+        "state_handoff_s": 351.45,
+        "text_plus_cloud_prefill_s": 14.0,
+        "state_faster_than_cloud_recompute": false
+      },
+      "vs_phone_local_prefill_on_5g": {
+        "state_handoff_s": 351.45,
+        "text_plus_phone_prefill_s": 374.5,
+        "state_faster_than_phone_recompute": true
+      },
+      "fits_8gb_phone_ram_budget": false,
+      "cross_runtime_blocker": "YES \u2014 vLLM/CUDA StatePages are NOT binary-compatible with llama.cpp/MLX (ERR_RUNTIME_MISMATCH); handoff only works if BOTH devices run identical model weights + identical runtime + identical kv_quant."
+    },
+    {
+      "model_geometry": "glm47_mla_bf16",
+      "label": "GLM-4.7-Flash MLA (BF16)",
+      "ctx_tokens": 4096,
+      "state_bytes": 221773824,
+      "state_mb": 221.77,
+      "state_gb": 0.222,
+      "nvme_measured": null,
+      "est_phone_ufs4_verify_load_s": 0.185,
+      "link_transfer_s": {
+        "4g_lte_20mbps": 88.71,
+        "5g_typical_100mbps": 17.74,
+        "wifi6_400mbps": 4.44,
+        "usbc_5gbps_eff": 0.49
+      },
+      "text_retransfer_zlib_kb": 0.7,
+      "vs_cloud_prefill_on_5g": {
+        "state_handoff_s": 17.92,
+        "text_plus_cloud_prefill_s": 0.16,
+        "state_faster_than_cloud_recompute": false
+      },
+      "vs_phone_local_prefill_on_5g": {
+        "state_handoff_s": 17.92,
+        "text_plus_phone_prefill_s": 11.7,
+        "state_faster_than_phone_recompute": false
+      },
+      "fits_8gb_phone_ram_budget": true,
+      "cross_runtime_blocker": "YES \u2014 vLLM/CUDA StatePages are NOT binary-compatible with llama.cpp/MLX (ERR_RUNTIME_MISMATCH); handoff only works if BOTH devices run identical model weights + identical runtime + identical kv_quant."
+    },
+    {
+      "model_geometry": "glm47_mla_bf16",
+      "label": "GLM-4.7-Flash MLA (BF16)",
+      "ctx_tokens": 32768,
+      "state_bytes": 1774190592,
+      "state_mb": 1774.19,
+      "state_gb": 1.774,
+      "nvme_measured": null,
+      "est_phone_ufs4_verify_load_s": 1.478,
+      "link_transfer_s": {
+        "4g_lte_20mbps": 709.68,
+        "5g_typical_100mbps": 141.94,
+        "wifi6_400mbps": 35.48,
+        "usbc_5gbps_eff": 3.94
+      },
+      "text_retransfer_zlib_kb": 3.7,
+      "vs_cloud_prefill_on_5g": {
+        "state_handoff_s": 143.42,
+        "text_plus_cloud_prefill_s": 1.6,
+        "state_faster_than_cloud_recompute": false
+      },
+      "vs_phone_local_prefill_on_5g": {
+        "state_handoff_s": 143.42,
+        "text_plus_phone_prefill_s": 93.6,
+        "state_faster_than_phone_recompute": false
+      },
+      "fits_8gb_phone_ram_budget": true,
+      "cross_runtime_blocker": "YES \u2014 vLLM/CUDA StatePages are NOT binary-compatible with llama.cpp/MLX (ERR_RUNTIME_MISMATCH); handoff only works if BOTH devices run identical model weights + identical runtime + identical kv_quant."
+    },
+    {
+      "model_geometry": "glm47_mla_bf16",
+      "label": "GLM-4.7-Flash MLA (BF16)",
+      "ctx_tokens": 131072,
+      "state_bytes": 7096762368,
+      "state_mb": 7096.76,
+      "state_gb": 7.097,
+      "nvme_measured": null,
+      "est_phone_ufs4_verify_load_s": 5.914,
+      "link_transfer_s": {
+        "4g_lte_20mbps": 2838.7,
+        "5g_typical_100mbps": 567.74,
+        "wifi6_400mbps": 141.94,
+        "usbc_5gbps_eff": 15.77
+      },
+      "text_retransfer_zlib_kb": 13.7,
+      "vs_cloud_prefill_on_5g": {
+        "state_handoff_s": 573.65,
+        "text_plus_cloud_prefill_s": 14.0,
+        "state_faster_than_cloud_recompute": false
+      },
+      "vs_phone_local_prefill_on_5g": {
+        "state_handoff_s": 573.65,
+        "text_plus_phone_prefill_s": 374.5,
+        "state_faster_than_phone_recompute": false
+      },
+      "fits_8gb_phone_ram_budget": false,
+      "cross_runtime_blocker": "YES \u2014 vLLM/CUDA StatePages are NOT binary-compatible with llama.cpp/MLX (ERR_RUNTIME_MISMATCH); handoff only works if BOTH devices run identical model weights + identical runtime + identical kv_quant."
+    },
+    {
+      "model_geometry": "gqa_8b_q4_0",
+      "label": "8B GQA Transformer (Q4_0 KV, 32L 8kv 128d)",
+      "ctx_tokens": 4096,
+      "state_bytes": 150994944,
+      "state_mb": 150.99,
+      "state_gb": 0.151,
+      "nvme_measured": null,
+      "est_phone_ufs4_verify_load_s": 0.126,
+      "link_transfer_s": {
+        "4g_lte_20mbps": 60.4,
+        "5g_typical_100mbps": 12.08,
+        "wifi6_400mbps": 3.02,
+        "usbc_5gbps_eff": 0.34
+      },
+      "text_retransfer_zlib_kb": 0.7,
+      "vs_cloud_prefill_on_5g": {
+        "state_handoff_s": 12.21,
+        "text_plus_cloud_prefill_s": 0.16,
+        "state_faster_than_cloud_recompute": false
+      },
+      "vs_phone_local_prefill_on_5g": {
+        "state_handoff_s": 12.21,
+        "text_plus_phone_prefill_s": 11.7,
+        "state_faster_than_phone_recompute": false
+      },
+      "fits_8gb_phone_ram_budget": true,
+      "cross_runtime_blocker": "YES \u2014 vLLM/CUDA StatePages are NOT binary-compatible with llama.cpp/MLX (ERR_RUNTIME_MISMATCH); handoff only works if BOTH devices run identical model weights + identical runtime + identical kv_quant."
+    },
+    {
+      "model_geometry": "gqa_8b_q4_0",
+      "label": "8B GQA Transformer (Q4_0 KV, 32L 8kv 128d)",
+      "ctx_tokens": 32768,
+      "state_bytes": 1207959552,
+      "state_mb": 1207.96,
+      "state_gb": 1.208,
+      "nvme_measured": null,
+      "est_phone_ufs4_verify_load_s": 1.007,
+      "link_transfer_s": {
+        "4g_lte_20mbps": 483.18,
+        "5g_typical_100mbps": 96.64,
+        "wifi6_400mbps": 24.16,
+        "usbc_5gbps_eff": 2.68
+      },
+      "text_retransfer_zlib_kb": 3.7,
+      "vs_cloud_prefill_on_5g": {
+        "state_handoff_s": 97.65,
+        "text_plus_cloud_prefill_s": 1.6,
+        "state_faster_than_cloud_recompute": false
+      },
+      "vs_phone_local_prefill_on_5g": {
+        "state_handoff_s": 97.65,
+        "text_plus_phone_prefill_s": 93.6,
+        "state_faster_than_phone_recompute": false
+      },
+      "fits_8gb_phone_ram_budget": true,
+      "cross_runtime_blocker": "YES \u2014 vLLM/CUDA StatePages are NOT binary-compatible with llama.cpp/MLX (ERR_RUNTIME_MISMATCH); handoff only works if BOTH devices run identical model weights + identical runtime + identical kv_quant."
+    },
+    {
+      "model_geometry": "gqa_8b_q4_0",
+      "label": "8B GQA Transformer (Q4_0 KV, 32L 8kv 128d)",
+      "ctx_tokens": 131072,
+      "state_bytes": 4831838208,
+      "state_mb": 4831.84,
+      "state_gb": 4.832,
+      "nvme_measured": null,
+      "est_phone_ufs4_verify_load_s": 4.027,
+      "link_transfer_s": {
+        "4g_lte_20mbps": 1932.74,
+        "5g_typical_100mbps": 386.55,
+        "wifi6_400mbps": 96.64,
+        "usbc_5gbps_eff": 10.74
+      },
+      "text_retransfer_zlib_kb": 13.7,
+      "vs_cloud_prefill_on_5g": {
+        "state_handoff_s": 390.58,
+        "text_plus_cloud_prefill_s": 14.0,
+        "state_faster_than_cloud_recompute": false
+      },
+      "vs_phone_local_prefill_on_5g": {
+        "state_handoff_s": 390.58,
+        "text_plus_phone_prefill_s": 374.5,
+        "state_faster_than_phone_recompute": false
+      },
+      "fits_8gb_phone_ram_budget": false,
+      "cross_runtime_blocker": "YES \u2014 vLLM/CUDA StatePages are NOT binary-compatible with llama.cpp/MLX (ERR_RUNTIME_MISMATCH); handoff only works if BOTH devices run identical model weights + identical runtime + identical kv_quant."
+    },
+    {
+      "model_geometry": "gqa_8b_fp16",
+      "label": "8B GQA Transformer (FP16 KV, 32L 8kv 128d)",
+      "ctx_tokens": 4096,
+      "state_bytes": 536870912,
+      "state_mb": 536.87,
+      "state_gb": 0.537,
+      "nvme_measured": null,
+      "est_phone_ufs4_verify_load_s": 0.447,
+      "link_transfer_s": {
+        "4g_lte_20mbps": 214.75,
+        "5g_typical_100mbps": 42.95,
+        "wifi6_400mbps": 10.74,
+        "usbc_5gbps_eff": 1.19
+      },
+      "text_retransfer_zlib_kb": 0.7,
+      "vs_cloud_prefill_on_5g": {
+        "state_handoff_s": 43.4,
+        "text_plus_cloud_prefill_s": 0.16,
+        "state_faster_than_cloud_recompute": false
+      },
+      "vs_phone_local_prefill_on_5g": {
+        "state_handoff_s": 43.4,
+        "text_plus_phone_prefill_s": 11.7,
+        "state_faster_than_phone_recompute": false
+      },
+      "fits_8gb_phone_ram_budget": true,
+      "cross_runtime_blocker": "YES \u2014 vLLM/CUDA StatePages are NOT binary-compatible with llama.cpp/MLX (ERR_RUNTIME_MISMATCH); handoff only works if BOTH devices run identical model weights + identical runtime + identical kv_quant."
+    },
+    {
+      "model_geometry": "gqa_8b_fp16",
+      "label": "8B GQA Transformer (FP16 KV, 32L 8kv 128d)",
+      "ctx_tokens": 32768,
+      "state_bytes": 4294967296,
+      "state_mb": 4294.97,
+      "state_gb": 4.295,
+      "nvme_measured": null,
+      "est_phone_ufs4_verify_load_s": 3.579,
+      "link_transfer_s": {
+        "4g_lte_20mbps": 1717.99,
+        "5g_typical_100mbps": 343.6,
+        "wifi6_400mbps": 85.9,
+        "usbc_5gbps_eff": 9.54
+      },
+      "text_retransfer_zlib_kb": 3.7,
+      "vs_cloud_prefill_on_5g": {
+        "state_handoff_s": 347.18,
+        "text_plus_cloud_prefill_s": 1.6,
+        "state_faster_than_cloud_recompute": false
+      },
+      "vs_phone_local_prefill_on_5g": {
+        "state_handoff_s": 347.18,
+        "text_plus_phone_prefill_s": 93.6,
+        "state_faster_than_phone_recompute": false
+      },
+      "fits_8gb_phone_ram_budget": false,
+      "cross_runtime_blocker": "YES \u2014 vLLM/CUDA StatePages are NOT binary-compatible with llama.cpp/MLX (ERR_RUNTIME_MISMATCH); handoff only works if BOTH devices run identical model weights + identical runtime + identical kv_quant."
+    },
+    {
+      "model_geometry": "gqa_8b_fp16",
+      "label": "8B GQA Transformer (FP16 KV, 32L 8kv 128d)",
+      "ctx_tokens": 131072,
+      "state_bytes": 17179869184,
+      "state_mb": 17179.87,
+      "state_gb": 17.18,
+      "nvme_measured": null,
+      "est_phone_ufs4_verify_load_s": 14.317,
+      "link_transfer_s": {
+        "4g_lte_20mbps": 6871.95,
+        "5g_typical_100mbps": 1374.39,
+        "wifi6_400mbps": 343.6,
+        "usbc_5gbps_eff": 38.18
+      },
+      "text_retransfer_zlib_kb": 13.7,
+      "vs_cloud_prefill_on_5g": {
+        "state_handoff_s": 1388.71,
+        "text_plus_cloud_prefill_s": 14.0,
+        "state_faster_than_cloud_recompute": false
+      },
+      "vs_phone_local_prefill_on_5g": {
+        "state_handoff_s": 1388.71,
+        "text_plus_phone_prefill_s": 374.5,
+        "state_faster_than_phone_recompute": false
+      },
+      "fits_8gb_phone_ram_budget": false,
+      "cross_runtime_blocker": "YES \u2014 vLLM/CUDA StatePages are NOT binary-compatible with llama.cpp/MLX (ERR_RUNTIME_MISMATCH); handoff only works if BOTH devices run identical model weights + identical runtime + identical kv_quant."
+    }
+  ]
+}

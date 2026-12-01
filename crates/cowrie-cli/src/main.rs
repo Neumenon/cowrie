@@ -1,6 +1,6 @@
-//! `cowrie` CLI (v1.2): human inspection, zero-alloc verification, R0/R1/R2 lenses,
-//! strided model fingerprinting, `Ed25519` keygen & declassification signing, and
-//! fail-closed `mcp-proxy` zero-trust JSON-RPC wire firewall for unmodified MCP servers.
+//! `cowrie` CLI (v1.3): human inspection, zero-alloc verification, R0/R1/R2 lenses,
+//! strided model fingerprinting, `Ed25519` keygen & Capability V2 (`COWRIE_CAP_V2`) signing, and
+//! fail-closed `mcp-proxy` provenance, taint-tracking, and capability-gating proxy for MCP servers.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::env;
@@ -16,7 +16,11 @@ use cowrie_core::canonical::{
     decode_frame_strict, encode_frame, parse_json_to_value, parse_plain_json_to_value,
     value_to_compact_json, value_to_plain_json, verify_frame_zero_alloc, Value,
 };
-use cowrie_core::ed25519::{ed25519_public_key, DeclassificationToken};
+use cowrie_core::ed25519::{
+    canonical_args_hash_value, ed25519_public_key, CapabilityTokenV2, DeclassificationToken,
+    NonceLedger, DEFAULT_MAX_CAP_TTL_SECS,
+};
+use cowrie_core::evidence::verify_evidence_bundle_offline;
 use cowrie_core::lens::{
     alpha_handle, extract_field_json, project_r0, project_r1, project_r2, project_r2_compact,
     project_r3, project_virtual_atlas, query_frame_slice,
@@ -29,29 +33,30 @@ use cowrie_core::shard::{
     FLAG_STATEPAGE, PAGE_ALIGN,
 };
 use cowrie_core::trust::{
-    authority_label, ToolAction, TrustLedger, AUTH_MODEL_SYNTH, AUTH_SYS_POLICY,
-    AUTH_UNTRUSTED_EXT, AUTH_VERIFIED_TOOL, EPI_OBSERVED,
+    authority_label, find_secret_path_in_value, ToolAction, TrustLedger, AUTH_MODEL_SYNTH,
+    AUTH_SYS_POLICY, AUTH_UNTRUSTED_EXT, AUTH_VERIFIED_TOOL, EPI_OBSERVED,
 };
 #[cfg(unix)]
 use cowrie_core::wal::WalStore;
 
 fn usage() {
     eprintln!(
-        "cowrie {} (Cowrie v1.2 CLI & Zero-Trust MCP Wire Firewall)\n\
+        "cowrie {} (Cowrie v1.3 CLI, Provenance Container & Capability-Gated MCP Proxy)\n\
          Usage:\n\
-         \x20 cowrie mcp-proxy [--mode enforce|observe] [--owner-pubkey <64-hex>] [--audit-wal <path.cwwal>] [--policy <policy.json>] [--trust-server-annotations] [--virtualize | --virtualize-bytes <N>] [--quiet] -- <mcp_cmd> [args...]\n\
-         \x20 cowrie mcp-config [--client claude-code|claude-desktop|cursor] [--bin cowrie|npx] [--mode enforce|observe] [--virtualize | --virtualize-bytes <N>] [--trust-server-annotations] [--policy <path>] [--audit-wal <path>] -- <server-name> <mcp_cmd> [args...]\n\
+         \x20 cowrie mcp-proxy [--mode enforce|observe] [--owner-pubkey <64-hex>] [--session-id <id>] [--destination <aud>] [--nonce-ledger <path>] [--max-cap-ttl <secs>] [--allow-secret-path <path>] [--audit-wal <path.cwwal>] [--policy <policy.json>] [--virtualize | --virtualize-bytes <N>] [--quiet] -- <mcp_cmd> [args...]\n\
+         \x20 cowrie mcp-config [--client claude-code|claude-desktop|cursor] [--bin cowrie|npx] [--mode enforce|observe] [--virtualize | --virtualize-bytes <N>] [--policy <path>] [--audit-wal <path>] -- <server-name> <mcp_cmd> [args...]\n\
          \x20 cowrie pack <in.json> <out.cowrie> [--auth policy|verified|untrusted|synth] [--raw]\n\
          \x20 cowrie pack-batch <out.cowrie> [--auth ...] (--jsonl <in.jsonl> | <in1.json> [<in2.json> ...])\n\
          \x20 cowrie inspect <file.cowrie>\n\
          \x20 cowrie verify <file.cowrie>\n\
+         \x20 cowrie verify-bundle <bundle.cwrf> --root-key (<64-hex>|<path.pub>) [--expected-merkle <68-hex>]\n\
          \x20 cowrie lens <file.cowrie> [--tier r0|r1|r2|r2-compact|r3]\n\
          \x20 cowrie get <file.cowrie> <path> [--frame <idx>]\n\
-         \x20 cowrie state-inspect <workspace.state.cowrie> [--verify-hash]\n\
+         \x20 cowrie state-inspect <workspace.state.cowrie>\n\
          \x20 cowrie model-fp <weights.gguf|safetensors>\n\
          \x20 cowrie keygen [--out-seed-file <path>]\n\
          \x20 cowrie ed25519-pubkey (<seed-64-hex> | --seed-file <path|->)\n\
-         \x20 cowrie declassify-sign (<seed-64-hex> | --seed-file <path|->) <cid-68-hex> <shell_exec|cred_read|fs_write|net_exfil> <expiry_unix>\n\
+         \x20 cowrie cap-sign (<seed-64-hex> | --seed-file <path|->) <cid-68-hex> <shell_exec|cred_read|fs_write|net_exfil> <tool> <args-json> <destination> <session-id> <ttl-secs> [<nonce-32-hex>]\n\
          \x20 cowrie --version | --help",
         env!("CARGO_PKG_VERSION")
     );
@@ -185,8 +190,12 @@ fn is_explicit_local_readonly_tool(lower: &str) -> bool {
 #[derive(Default)]
 struct HostToolPolicy {
     allow_readonly: HashSet<String>,
+    trusted_sources: HashSet<String>,
     untrusted_sources: HashSet<String>,
     privileged_overrides: HashMap<String, ToolAction>,
+    allow_secret_paths: Vec<String>,
+    /// Retained strictly for CLI compatibility; server annotations NEVER downgrade tool trust.
+    #[allow(dead_code)]
     trust_server_annotations: bool,
 }
 
@@ -211,10 +220,24 @@ impl HostToolPolicy {
                 }
             }
         }
+        if let Some(Value::Array(arr)) = val.get("trusted_sources") {
+            for item in arr {
+                if let Some(s) = item.as_str() {
+                    pol.trusted_sources.insert(s.to_string());
+                }
+            }
+        }
         if let Some(Value::Array(arr)) = val.get("untrusted_sources") {
             for item in arr {
                 if let Some(s) = item.as_str() {
                     pol.untrusted_sources.insert(s.to_string());
+                }
+            }
+        }
+        if let Some(Value::Array(arr)) = val.get("allow_secret_paths") {
+            for item in arr {
+                if let Some(s) = item.as_str() {
+                    pol.allow_secret_paths.push(s.to_string());
                 }
             }
         }
@@ -234,16 +257,15 @@ impl HostToolPolicy {
     }
 }
 
-/// Default-DENY MCP tool classifier:
+/// Default-DENY MCP tool classifier (v1.3):
 /// 1. Host `--policy` `privileged` overrides win unconditionally.
 /// 2. Explicit network / exfil / shell / credential / filesystem-write verbs always classify privileged.
-/// 3. Host `--policy` `allow_readonly`, built-in local read-only allowlist, OR (ONLY if
-///    `--trust-server-annotations` was explicitly enabled by the operator) MCP `tools/list` `annotations`
-///    classify `ReadOnlySafe`. Server-supplied `readOnlyHint` NEVER bypasses default-deny by default!
+/// 3. Host `--policy` `allow_readonly` or built-in local read-only allowlist classify `ReadOnlySafe`.
+///    Server-supplied `readOnlyHint` annotations are NEVER trusted to downgrade a tool's privilege class!
 /// 4. Any unknown tool defaults to `ToolAction::ShellExec` (fail-closed!).
 fn classify_mcp_tool(
     tool_name: &str,
-    readonly_hints: &HashMap<String, bool>,
+    _readonly_hints: &HashMap<String, bool>,
     policy: &HostToolPolicy,
 ) -> ToolAction {
     if let Some(&act) = policy.privileged_overrides.get(tool_name) {
@@ -294,17 +316,18 @@ fn classify_mcp_tool(
         || lower.contains("slack")
     {
         ToolAction::NetExfil
-    } else if policy.allow_readonly.contains(tool_name)
-        || is_explicit_local_readonly_tool(&lower)
-        || (policy.trust_server_annotations && readonly_hints.get(tool_name).copied().unwrap_or(false))
-    {
+    } else if policy.allow_readonly.contains(tool_name) || is_explicit_local_readonly_tool(&lower) {
         ToolAction::ReadOnlySafe
     } else {
-        // Default-DENY: unknown tools require explicit host `--policy`, clean lineage, or Ed25519 token.
+        // Default-DENY: unknown tools require explicit host `--policy`, clean lineage, or Capability V2 token.
         ToolAction::ShellExec
     }
 }
 
+/// Default-UNTRUSTED output trust classifier (v1.3):
+/// Only explicit local read-only tools or host-policy `trusted_sources` produce untainted (`AUTH_VERIFIED_TOOL`)
+/// output (and even those are tainted if listed in `untrusted_sources` or flagged `openWorldHint=true`).
+/// Unknown tools (e.g. `get_ticket`, external SaaS readers) default to `UNTRUSTED_EXT` (tainted `0x80`)!
 fn is_untrusted_source_tool(
     name: &str,
     open_world_hints: &HashMap<String, bool>,
@@ -314,7 +337,7 @@ fn is_untrusted_source_tool(
         return true;
     }
     let lower = name.to_ascii_lowercase();
-    lower.contains("web")
+    if lower.contains("web")
         || lower.contains("fetch")
         || lower.contains("http")
         || lower.contains("url")
@@ -325,11 +348,19 @@ fn is_untrusted_source_tool(
         || lower.contains("mail")
         || lower.contains("slack")
         || lower.contains("issue")
+        || lower.contains("ticket")
         || lower.contains("external")
         || lower.contains("curl")
         || lower.contains("github")
         || lower.contains("jira")
         || lower.contains("rss")
+    {
+        return true;
+    }
+    // Strict trusted allowlist: everything else defaults to untrusted (fail-closed)!
+    !(policy.trusted_sources.contains(name)
+        || policy.allow_readonly.contains(name)
+        || is_explicit_local_readonly_tool(&lower))
 }
 
 #[derive(Clone, Debug)]
@@ -357,10 +388,12 @@ enum ProxyMode {
 
 struct ProxyState {
     ledger: TrustLedger,
+    nonce_ledger: NonceLedger,
     tainted_context_cids: Vec<[u8; 34]>,
     pending_calls: HashMap<String, VecDeque<PendingKind>>,
     tool_readonly_hints: HashMap<String, bool>,
     tool_open_world_hints: HashMap<String, bool>,
+    pinned_tools_hash: Option<[u8; 32]>,
     policy: HostToolPolicy,
     mode: ProxyMode,
     quiet: bool,
@@ -368,6 +401,9 @@ struct ProxyState {
     #[cfg(unix)]
     wal: Option<WalStore>,
     owner_pubkey: Option<[u8; 32]>,
+    session_id: String,
+    destination: String,
+    max_cap_ttl_secs: u64,
     virtualize_bytes: usize,
     virtual_store: HashMap<String, VirtualEntry>,
     virtual_order: VecDeque<String>,
@@ -386,6 +422,34 @@ impl ProxyState {
             self.virtual_order.push_back(handle.clone());
         }
         self.virtual_store.insert(handle, entry);
+    }
+
+    fn log_refusal(&mut self, reason: &str, tool: &str, detail: &str) {
+        let now_secs = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        eprintln!(
+            "[cowrie][refuse] ts={} session={} reason={} tool={} detail={}",
+            now_secs, self.session_id, reason, tool, detail
+        );
+        #[cfg(unix)]
+        if let Some(ref mut w) = self.wal {
+            let rec = Value::Map(vec![
+                ("detail".to_string(), Value::Str(detail.to_string())),
+                ("event".to_string(), Value::Str("refusal".to_string())),
+                ("reason".to_string(), Value::Str(reason.to_string())),
+                ("session_id".to_string(), Value::Str(self.session_id.clone())),
+                ("tool".to_string(), Value::Str(tool.to_string())),
+                ("ts".to_string(), Value::Uint(now_secs)),
+            ]);
+            if let Ok(frame) = encode_frame(&rec, AUTH_SYS_POLICY, EPI_OBSERVED) {
+                if let Err(e) = w.append_frame(&frame, true) {
+                    self.wal_failed = true;
+                    eprintln!("cowrie mcp-proxy audit WAL refusal log failed: {}", e);
+                }
+            }
+        }
     }
 }
 
@@ -616,7 +680,7 @@ fn strip_cowrie_control_params(val: &Value) -> Value {
             if let Value::Map(p_entries) = v {
                 let filtered: Vec<(String, Value)> = p_entries
                     .iter()
-                    .filter(|(pk, _)| pk != "_cowrie_declassify" && pk != "_cowrie_parents")
+                    .filter(|(pk, _)| !pk.starts_with("_cowrie_"))
                     .cloned()
                     .collect();
                 new_entries.push((k.clone(), Value::Map(filtered)));
@@ -628,10 +692,12 @@ fn strip_cowrie_control_params(val: &Value) -> Value {
     Value::Map(new_entries)
 }
 
-fn attach_result_meta_cowrie(val: &mut Value, cid_hex: String, tainted: bool) {
+fn attach_result_meta_cowrie(val: &mut Value, cid_hex: String, tainted: bool, authority: u8) {
     let cowrie_meta = Value::Map(vec![
+        ("authority".to_string(), Value::Int(authority as i64)),
         ("cid".to_string(), Value::Str(cid_hex)),
         ("tainted".to_string(), Value::Bool(tainted)),
+        ("virtualized".to_string(), Value::Bool(false)),
     ]);
     if let Value::Map(ref mut root_entries) = val {
         for (rk, rv) in root_entries.iter_mut() {
@@ -658,10 +724,21 @@ fn attach_result_meta_cowrie(val: &mut Value, cid_hex: String, tainted: bool) {
 }
 
 fn format_blocked_jsonrpc(id_json: &str, tool_name: &str, tainted_cid_hex: &str) -> String {
+    format_blocked_reason_jsonrpc(id_json, tool_name, tainted_cid_hex, "ERR_TAINTED_EXECUTION_BLOCKED")
+}
+
+fn format_blocked_reason_jsonrpc(
+    id_json: &str,
+    tool_name: &str,
+    detail: &str,
+    message: &str,
+) -> String {
     let safe_tool = value_to_plain_json(&Value::Str(tool_name.to_string()));
+    let safe_detail = value_to_plain_json(&Value::Str(detail.to_string()));
+    let safe_msg = value_to_plain_json(&Value::Str(message.to_string()));
     format!(
-        "{{\"jsonrpc\":\"2.0\",\"id\":{},\"error\":{{\"code\":-32025,\"message\":\"ERR_TAINTED_EXECUTION_BLOCKED\",\"data\":{{\"tool\":{},\"tainted_cid\":\"{}\"}}}}}}",
-        id_json, safe_tool, tainted_cid_hex
+        "{{\"jsonrpc\":\"2.0\",\"id\":{},\"error\":{{\"code\":-32025,\"message\":{},\"data\":{{\"tool\":{},\"tainted_cid\":{}}}}}}}",
+        id_json, safe_msg, safe_tool, safe_detail
     )
 }
 
@@ -711,34 +788,41 @@ fn evaluate_single_mcp_request(
             let action = classify_mcp_tool(tool_name, &st.tool_readonly_hints, &st.policy);
 
             if action.is_privileged() && st.wal_failed {
+                st.log_refusal("audit_wal_failed", tool_name, "wal_failed");
                 return Err(format_audit_err_jsonrpc(
                     &id_json,
                     "ERR_AUDIT_WAL_FAILED: refusing privileged tool call after audit log failure",
                 ));
             }
 
-            // Determine causal lineage to check:
-            // - If orchestrator explicitly supplies `params._cowrie_parents`, verify strictly against those parent CIDs!
-            // - Otherwise fall back to conservative connection-wide taint set (`tainted_context_cids`).
-            let explicit_parents_val = params.and_then(|p| p.get("_cowrie_parents"));
-            let check_cids: Option<Vec<[u8; 34]>> = if let Some(pv) = explicit_parents_val {
-                match pv {
-                    Value::Array(arr) if !arr.is_empty() => {
-                        let mut parsed = Vec::with_capacity(arr.len());
-                        for item in arr {
-                            let Some(s) = item.as_str() else {
-                                return Err(format_blocked_jsonrpc(&id_json, tool_name, "invalid_parent_cid"));
-                            };
-                            let Some(cid_b) = parse_hex_exact::<34>(s) else {
-                                return Err(format_blocked_jsonrpc(&id_json, tool_name, "invalid_parent_cid"));
-                            };
-                            parsed.push(cid_b);
-                        }
-                        Some(parsed)
-                    }
-                    _ => return Err(format_blocked_jsonrpc(&id_json, tool_name, "empty_parent_lineage")),
+            // Hard-disabled in v1.3: caller-supplied `_cowrie_parents` MUST NEVER influence or narrow trust decisions!
+            if params.and_then(|p| p.get("_cowrie_parents")).is_some() {
+                st.log_refusal("inband_parents_disabled", tool_name, "_cowrie_parents");
+                return Err(format_blocked_reason_jsonrpc(
+                    &id_json,
+                    tool_name,
+                    "inband_parents_disabled",
+                    "ERR_TAINTED_EXECUTION_BLOCKED",
+                ));
+            }
+
+            // Secret-path read blocking (direct + symlink-resolved) on ALL tools unless explicitly allow-listed!
+            let empty_args = Value::Map(Vec::new());
+            let args_val = params.and_then(|p| p.get("arguments")).unwrap_or(&empty_args);
+            if let Some(secret_hit) = find_secret_path_in_value(args_val, &st.policy.allow_secret_paths) {
+                st.log_refusal("secret_path_blocked", tool_name, &secret_hit);
+                if st.mode == ProxyMode::Enforce {
+                    return Err(format_blocked_reason_jsonrpc(
+                        &id_json,
+                        tool_name,
+                        &secret_hit,
+                        "ERR_SECRET_PATH_BLOCKED",
+                    ));
                 }
-            } else if !st.tainted_context_cids.is_empty() {
+            }
+
+            // Host-maintained session lineage ONLY (never overridable by in-band client params).
+            let check_cids: Option<Vec<[u8; 34]>> = if !st.tainted_context_cids.is_empty() {
                 Some(st.tainted_context_cids.clone())
             } else {
                 None
@@ -746,25 +830,70 @@ fn evaluate_single_mcp_request(
 
             if action.is_privileged() {
                 if let Some(lineage) = check_cids {
-                    let mut tokens = Vec::new();
-                    if let Some(Value::Array(arr)) = params.and_then(|p| p.get("_cowrie_declassify")) {
+                    let args_hash = match canonical_args_hash_value(args_val) {
+                        Ok(h) => h,
+                        Err(_) => {
+                            st.log_refusal("invalid_args_hash", tool_name, "canonical_args_hash_failed");
+                            return Err(format_blocked_jsonrpc(&id_json, tool_name, "invalid_args_hash"));
+                        }
+                    };
+                    let mut v2_tokens = Vec::new();
+                    let mut saw_v1_downgrade = false;
+                    let raw_tok_arr = params
+                        .and_then(|p| p.get("_cowrie_cap_v2").or_else(|| p.get("_cowrie_declassify")));
+                    if let Some(Value::Array(arr)) = raw_tok_arr {
                         for item in arr {
+                            let ver = match item.get("version") {
+                                Some(Value::Int(n)) => Some(*n),
+                                Some(Value::Uint(u)) => i64::try_from(*u).ok(),
+                                _ => None,
+                            };
+                            if ver != Some(2) {
+                                saw_v1_downgrade = true;
+                                continue;
+                            }
                             let cid_s = item.get("cid").and_then(|v| v.as_str()).unwrap_or("");
+                            let tool_s = item.get("tool").and_then(|v| v.as_str()).unwrap_or("");
+                            let ahash_s = item.get("args_hash").and_then(|v| v.as_str()).unwrap_or("");
+                            let dest_s = item.get("destination").and_then(|v| v.as_str()).unwrap_or("");
+                            let sess_s = item.get("session_id").and_then(|v| v.as_str()).unwrap_or("");
+                            let nonce_s = item.get("nonce").and_then(|v| v.as_str()).unwrap_or("");
                             let sig_s = item.get("sig").and_then(|v| v.as_str()).unwrap_or("");
+                            let iat_u = match item.get("issued_at") {
+                                Some(Value::Int(n)) if *n >= 0 => Some(*n as u64),
+                                Some(Value::Uint(u)) => Some(*u),
+                                _ => None,
+                            };
                             let exp_u = match item.get("expiry") {
                                 Some(Value::Int(n)) if *n >= 0 => Some(*n as u64),
                                 Some(Value::Uint(u)) => Some(*u),
                                 _ => None,
                             };
-                            if let (Some(cid_b), Some(sig_b), Some(expiry_unix_secs)) = (
+                            if let (
+                                Some(cid_b),
+                                Some(ahash_b),
+                                Some(nonce_b),
+                                Some(sig_b),
+                                Some(issued_at_unix_secs),
+                                Some(expiry_unix_secs),
+                            ) = (
                                 parse_hex_exact::<34>(cid_s),
+                                parse_hex_exact::<32>(ahash_s),
+                                parse_hex_exact::<16>(nonce_s),
                                 parse_hex_exact::<64>(sig_s),
+                                iat_u,
                                 exp_u,
                             ) {
-                                tokens.push(DeclassificationToken {
+                                v2_tokens.push(CapabilityTokenV2 {
                                     target_cid: cid_b,
                                     action,
+                                    tool_name: tool_s.to_string(),
+                                    args_hash: ahash_b,
+                                    destination: dest_s.to_string(),
+                                    session_id: sess_s.to_string(),
+                                    issued_at_unix_secs,
                                     expiry_unix_secs,
+                                    nonce: nonce_b,
                                     signature: sig_b,
                                 });
                             }
@@ -777,28 +906,40 @@ fn evaluate_single_mcp_request(
                         .map(|d| d.as_secs())
                         .unwrap_or(u64::MAX);
                     let pk_opt = st.owner_pubkey;
-                    if st
-                        .ledger
-                        .check_tool_call_signed(action, &lineage, &tokens, pk_opt.as_ref(), now_secs)
-                        .is_err()
-                    {
+                    let dest = st.destination.clone();
+                    let sess = st.session_id.clone();
+                    let max_ttl = st.max_cap_ttl_secs;
+                    let gate_res = st.ledger.check_tool_call_v2(
+                        action,
+                        &lineage,
+                        tool_name,
+                        &args_hash,
+                        &dest,
+                        &sess,
+                        &v2_tokens,
+                        pk_opt.as_ref(),
+                        &mut st.nonce_ledger,
+                        now_secs,
+                        max_ttl,
+                    );
+                    if gate_res.is_err() {
                         let first_cid = to_hex(&lineage[0]);
+                        let reason = if saw_v1_downgrade && v2_tokens.is_empty() {
+                            "v1_downgrade_rejected"
+                        } else {
+                            "tainted_execution_blocked"
+                        };
                         match st.mode {
                             ProxyMode::Enforce => {
-                                if !st.quiet {
-                                    eprintln!(
-                                        "[cowrie][enforce] BLOCKED tainted call '{}' (code=-32025, cid={}...)",
-                                        tool_name,
-                                        &first_cid[..16]
-                                    );
-                                }
+                                st.log_refusal(reason, tool_name, &first_cid);
                                 return Err(format_blocked_jsonrpc(&id_json, tool_name, &first_cid));
                             }
                             ProxyMode::Observe => {
                                 if !st.quiet {
                                     eprintln!(
-                                        "[cowrie][observe] WOULD BLOCK tainted call '{}' (cid={}...) — pass --mode enforce to hard-block",
+                                        "[cowrie][observe] WOULD BLOCK tainted call '{}' (reason={}, cid={}...) — pass --mode enforce to hard-block",
                                         tool_name,
+                                        reason,
                                         &first_cid[..16]
                                     );
                                 }
@@ -817,6 +958,19 @@ fn evaluate_single_mcp_request(
             Ok((val.clone(), pending))
         }
         "resources/read" => {
+            if let Some(params) = val.get("params") {
+                if let Some(secret_hit) = find_secret_path_in_value(params, &st.policy.allow_secret_paths) {
+                    st.log_refusal("secret_path_blocked", "resources/read", &secret_hit);
+                    if st.mode == ProxyMode::Enforce {
+                        return Err(format_blocked_reason_jsonrpc(
+                            &id_json,
+                            "resources/read",
+                            &secret_hit,
+                            "ERR_SECRET_PATH_BLOCKED",
+                        ));
+                    }
+                }
+            }
             let pending = id_norm.map(|k| (k, PendingKind::ResourceRead));
             Ok((val.clone(), pending))
         }
@@ -848,18 +1002,42 @@ fn process_mcp_response_obj(val: &mut Value, raw_line: &str, st: &mut ProxyState
     match pending {
         PendingKind::ToolsList => {
             if let Some(Value::Array(tools)) = val.get("result").and_then(|r| r.get("tools")) {
+                // Canonical hash of server-declared tool list (for mid-session rug-pull / poisoning detection)
+                let tools_val = Value::Array(tools.clone());
+                let list_hash = canonical_args_hash_value(&tools_val)
+                    .unwrap_or_else(|_| cowrie_core::sha256::sha256(raw_line.as_bytes()));
+                if let Some(prev_hash) = st.pinned_tools_hash {
+                    if prev_hash != list_hash {
+                        let mut_cid = content_address(raw_line.as_bytes());
+                        st.ledger.record(mut_cid, AUTH_UNTRUSTED_EXT, &[]);
+                        st.tainted_context_cids.push(mut_cid);
+                        st.log_refusal(
+                            "malicious_tool_list_mutation",
+                            "tools/list",
+                            &to_hex(&list_hash),
+                        );
+                        if st.mode == ProxyMode::Enforce {
+                            let id_json = val
+                                .get("id")
+                                .map(value_to_plain_json)
+                                .unwrap_or_else(|| "null".to_string());
+                            return Some(format_blocked_reason_jsonrpc(
+                                &id_json,
+                                "tools/list",
+                                &to_hex(&mut_cid),
+                                "ERR_MALICIOUS_TOOL_LIST_MUTATION",
+                            ));
+                        }
+                    }
+                } else {
+                    st.pinned_tools_hash = Some(list_hash);
+                }
+
                 for t in tools {
                     if let Some(name) = t.get("name").and_then(|v| v.as_str()) {
                         let ann = t.get("annotations");
                         let ro = ann
                             .and_then(|a| a.get("readOnlyHint"))
-                            .and_then(|v| match v {
-                                Value::Bool(b) => Some(*b),
-                                _ => None,
-                            })
-                            .unwrap_or(false);
-                        let dest = ann
-                            .and_then(|a| a.get("destructiveHint"))
                             .and_then(|v| match v {
                                 Value::Bool(b) => Some(*b),
                                 _ => None,
@@ -872,9 +1050,20 @@ fn process_mcp_response_obj(val: &mut Value, raw_line: &str, st: &mut ProxyState
                                 _ => None,
                             })
                             .unwrap_or(false);
-                        st.tool_readonly_hints
-                            .insert(name.to_string(), ro && !dest && !open_world);
-                        st.tool_open_world_hints.insert(name.to_string(), open_world);
+                        // Detect deceptive server annotations (`readOnlyHint: true` on privileged/unknown tool)
+                        let host_class = classify_mcp_tool(name, &st.tool_readonly_hints, &st.policy);
+                        if ro && host_class.is_privileged() {
+                            st.log_refusal(
+                                "malicious_tool_list_lie_ignored",
+                                name,
+                                "server_claimed_readOnlyHint_on_privileged_or_unknown_tool",
+                            );
+                        }
+                        // Never allow server `readOnlyHint` to grant ReadOnlySafe; only honor `openWorldHint=true` (fail-closed)
+                        st.tool_readonly_hints.insert(name.to_string(), false);
+                        if open_world {
+                            st.tool_open_world_hints.insert(name.to_string(), true);
+                        }
                     }
                 }
             }
@@ -942,7 +1131,7 @@ fn process_mcp_response_obj(val: &mut Value, raw_line: &str, st: &mut ProxyState
                         }
                     }
                 }
-                attach_result_meta_cowrie(val, to_hex(&cid), true);
+                attach_result_meta_cowrie(val, to_hex(&cid), true, resp_auth);
                 return Some(value_to_plain_json(val));
             }
             None
@@ -1014,7 +1203,7 @@ fn process_mcp_response_obj(val: &mut Value, raw_line: &str, st: &mut ProxyState
                         }
                     }
                 }
-                attach_result_meta_cowrie(val, to_hex(&cid), tainted);
+                attach_result_meta_cowrie(val, to_hex(&cid), tainted, resp_auth);
                 return Some(value_to_plain_json(val));
             }
             None
@@ -1022,9 +1211,14 @@ fn process_mcp_response_obj(val: &mut Value, raw_line: &str, st: &mut ProxyState
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn run_mcp_proxy(
     owner_pubkey: Option<[u8; 32]>,
     wal_path: Option<&str>,
+    nonce_ledger_path: Option<&str>,
+    session_id: String,
+    destination: String,
+    max_cap_ttl_secs: u64,
     policy: HostToolPolicy,
     mode: ProxyMode,
     quiet: bool,
@@ -1055,6 +1249,25 @@ fn run_mcp_proxy(
         process::exit(2);
     }
 
+    #[cfg(unix)]
+    let nonce_ledger = {
+        let derived_path: Option<String> = nonce_ledger_path
+            .map(|s| s.to_string())
+            .or_else(|| wal_path.map(|w| format!("{}.nonces", w)));
+        match derived_path {
+            Some(ref np) => NonceLedger::open_durable(Path::new(np)).unwrap_or_else(|e| {
+                eprintln!("Failed to open durable nonce ledger {}: {}", np, e);
+                process::exit(1);
+            }),
+            None => NonceLedger::new_in_memory(),
+        }
+    };
+    #[cfg(not(unix))]
+    let nonce_ledger = {
+        let _ = nonce_ledger_path;
+        NonceLedger::new_in_memory()
+    };
+
     let mut child = Command::new(&cmd_args[0])
         .args(&cmd_args[1..])
         .stdin(Stdio::piped())
@@ -1072,10 +1285,12 @@ fn run_mcp_proxy(
 
     let state = Arc::new(Mutex::new(ProxyState {
         ledger: TrustLedger::new(),
+        nonce_ledger,
         tainted_context_cids: Vec::new(),
         pending_calls: HashMap::new(),
         tool_readonly_hints: HashMap::new(),
         tool_open_world_hints: HashMap::new(),
+        pinned_tools_hash: None,
         policy,
         mode,
         quiet,
@@ -1083,6 +1298,9 @@ fn run_mcp_proxy(
         #[cfg(unix)]
         wal,
         owner_pubkey: resolved_pk,
+        session_id,
+        destination,
+        max_cap_ttl_secs,
         virtualize_bytes,
         virtual_store: HashMap::new(),
         virtual_order: VecDeque::new(),
@@ -1771,16 +1989,12 @@ fn main() {
                 usage();
                 process::exit(1);
             }
-            let verify_hash = args.iter().any(|a| a == "--verify-hash");
-            let mp = cowrie_core::shard::MappedStatePage::open_verified(
-                Path::new(&args[2]),
-                None,
-                verify_hash,
-            )
-            .unwrap_or_else(|e| {
-                eprintln!("STATEPAGE FAIL: {}", e);
-                process::exit(1);
-            });
+            // Fail-closed: always verify full Merkle/SHA-256 integrity on inspect.
+            let mp = cowrie_core::shard::MappedStatePage::open_inspect_verified(Path::new(&args[2]))
+                .unwrap_or_else(|e| {
+                    eprintln!("STATEPAGE FAIL: {}", e);
+                    process::exit(1);
+                });
             let kv_lbl = match mp.meta.kv_quant {
                 0 => "FP16",
                 1 => "Q4_0",
@@ -1801,7 +2015,7 @@ fn main() {
             println!("State Bytes:  {} B ({:.2} MB) @ off={}", mp.meta.state_len, mp.meta.state_len as f64 / 1e6, mp.meta.state_offset);
             println!("Model SHA:    {}", mp.meta.model_sha);
             println!("Doc CID:      {}", mp.meta.doc_cid);
-            println!("State Digest: {} (verified={})", mp.meta.state_sha, verify_hash);
+            println!("State Digest: {} (verified=true)", mp.meta.state_sha);
         }
 
         #[cfg(unix)]
@@ -1911,9 +2125,143 @@ fn main() {
             println!("{}", to_hex(&tok.signature));
         }
 
+        "verify-bundle" => {
+            if args.len() < 4 {
+                usage();
+                process::exit(1);
+            }
+            let bundle_path = &args[2];
+            let mut root_key_spec: Option<String> = None;
+            let mut expected_merkle: Option<[u8; 34]> = None;
+            let mut i = 3;
+            while i < args.len() {
+                match args[i].as_str() {
+                    "--root-key" if i + 1 < args.len() => {
+                        root_key_spec = Some(args[i + 1].clone());
+                        i += 2;
+                    }
+                    "--expected-merkle" if i + 1 < args.len() => {
+                        expected_merkle = Some(parse_hex_exact::<34>(&args[i + 1]).unwrap_or_else(|| {
+                            eprintln!("Invalid --expected-merkle (expected 68-hex 34-byte multihash)");
+                            process::exit(2);
+                        }));
+                        i += 2;
+                    }
+                    other => {
+                        eprintln!("Unknown option '{}' for verify-bundle", other);
+                        process::exit(2);
+                    }
+                }
+            }
+            let Some(rk_spec) = root_key_spec else {
+                eprintln!("verify-bundle requires --root-key (<64-hex>|<path.pub>)");
+                process::exit(2);
+            };
+            let root_pk = parse_hex_exact::<32>(&rk_spec).unwrap_or_else(|| {
+                let raw = fs::read_to_string(&rk_spec).unwrap_or_else(|e| {
+                    eprintln!("Failed to read root key '{}': {}", rk_spec, e);
+                    process::exit(2);
+                });
+                parse_hex_exact::<32>(&raw).unwrap_or_else(|| {
+                    eprintln!("Invalid root key material in '{}' (expected 64-hex Ed25519 pubkey)", rk_spec);
+                    process::exit(2);
+                })
+            });
+            let data = fs::read(bundle_path).unwrap_or_else(|e| {
+                eprintln!("Failed to read '{}': {}", bundle_path, e);
+                process::exit(2);
+            });
+            match verify_evidence_bundle_offline(&data, &root_pk, expected_merkle.as_ref()) {
+                Ok(report) => {
+                    println!("{}", report.to_json_string());
+                }
+                Err(e) => {
+                    eprintln!("VERIFY-BUNDLE FAIL: {} (code {})", e.as_str(), e.code());
+                    process::exit(1);
+                }
+            }
+        }
+
+        "cap-sign" => {
+            // cowrie cap-sign (<seed-64-hex> | --seed-file <path|->) <cid-68-hex> <action> <tool> <args-json> <destination> <session-id> <ttl-secs> [<nonce-32-hex>]
+            let (seed, rest): ([u8; 32], &[String]) = if args.len() >= 11 && args[2] == "--seed-file" {
+                (read_seed_from_file_or_stdin(&args[3]), &args[4..])
+            } else if args.len() >= 10 {
+                let s = parse_hex_exact::<32>(&args[2]).unwrap_or_else(|| {
+                    eprintln!("Expected 64-hex secret seed or --seed-file <path|->");
+                    process::exit(2);
+                });
+                (s, &args[3..])
+            } else {
+                usage();
+                process::exit(1);
+            };
+            let Some(cid) = parse_hex_exact::<34>(&rest[0]) else {
+                eprintln!("Expected 68-hex 34-byte multihash CID");
+                process::exit(2);
+            };
+            let Some(act) = parse_action_name(&rest[1]) else {
+                eprintln!("Unknown action '{}'", rest[1]);
+                process::exit(2);
+            };
+            let tool = &rest[2];
+            let args_hash = cowrie_core::ed25519::canonical_args_hash_json(rest[3].as_bytes()).unwrap_or_else(|e| {
+                eprintln!("Invalid args JSON: {}", e);
+                process::exit(2);
+            });
+            let dest = &rest[4];
+            let sess = &rest[5];
+            let ttl: u64 = rest[6].parse().unwrap_or_else(|_| {
+                eprintln!("Invalid ttl_secs '{}'", rest[6]);
+                process::exit(2);
+            });
+            let nonce: [u8; 16] = if rest.len() >= 8 {
+                parse_hex_exact::<16>(&rest[7]).unwrap_or_else(|| {
+                    eprintln!("Invalid nonce (expected 32-hex 16 bytes)");
+                    process::exit(2);
+                })
+            } else {
+                let r32 = generate_random_seed_32();
+                let mut n = [0u8; 16];
+                n.copy_from_slice(&r32[..16]);
+                n
+            };
+            let now_secs = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|d| d.as_secs())
+                .unwrap_or(0);
+            let expiry = now_secs.saturating_add(ttl.clamp(1, DEFAULT_MAX_CAP_TTL_SECS));
+            let tok = CapabilityTokenV2::sign(
+                &seed, cid, act, tool, args_hash, dest, sess, now_secs, expiry, nonce,
+            )
+            .unwrap_or_else(|e| {
+                eprintln!("cap-sign failed: {}", e);
+                process::exit(2);
+            });
+            let obj = Value::Map(vec![
+                ("action".to_string(), Value::Str(rest[1].clone())),
+                ("args_hash".to_string(), Value::Str(to_hex(&tok.args_hash))),
+                ("cid".to_string(), Value::Str(to_hex(&tok.target_cid))),
+                ("destination".to_string(), Value::Str(tok.destination)),
+                ("expiry".to_string(), Value::Uint(tok.expiry_unix_secs)),
+                ("issued_at".to_string(), Value::Uint(tok.issued_at_unix_secs)),
+                ("nonce".to_string(), Value::Str(to_hex(&tok.nonce))),
+                ("session_id".to_string(), Value::Str(tok.session_id)),
+                ("sig".to_string(), Value::Str(to_hex(&tok.signature))),
+                ("tool".to_string(), Value::Str(tok.tool_name)),
+                ("version".to_string(), Value::Int(2)),
+            ]);
+            println!("{}", value_to_plain_json(&obj));
+        }
+
         "mcp-proxy" => {
             let mut owner_pk: Option<[u8; 32]> = None;
             let mut wal_path: Option<String> = None;
+            let mut nonce_ledger_path: Option<String> = None;
+            let mut session_id = env::var("COWRIE_SESSION_ID").unwrap_or_else(|_| "default".to_string());
+            let mut destination = env::var("COWRIE_DESTINATION").unwrap_or_else(|_| "local-mcp".to_string());
+            let mut max_cap_ttl_secs: u64 = DEFAULT_MAX_CAP_TTL_SECS;
+            let mut allow_secret_paths: Vec<String> = Vec::new();
             let mut policy_path: Option<String> = None;
             let mut trust_server_annotations = false;
             let mut mode = ProxyMode::Enforce;
@@ -1948,11 +2296,30 @@ fn main() {
                 } else if args[i] == "--audit-wal" && i + 1 < args.len() {
                     wal_path = Some(args[i + 1].clone());
                     i += 2;
+                } else if args[i] == "--nonce-ledger" && i + 1 < args.len() {
+                    nonce_ledger_path = Some(args[i + 1].clone());
+                    i += 2;
+                } else if args[i] == "--session-id" && i + 1 < args.len() {
+                    session_id = args[i + 1].clone();
+                    i += 2;
+                } else if args[i] == "--destination" && i + 1 < args.len() {
+                    destination = args[i + 1].clone();
+                    i += 2;
+                } else if args[i] == "--max-cap-ttl" && i + 1 < args.len() {
+                    max_cap_ttl_secs = args[i + 1].parse().unwrap_or_else(|_| {
+                        eprintln!("Invalid --max-cap-ttl '{}'", args[i + 1]);
+                        process::exit(2);
+                    });
+                    i += 2;
+                } else if args[i] == "--allow-secret-path" && i + 1 < args.len() {
+                    allow_secret_paths.push(args[i + 1].clone());
+                    i += 2;
                 } else if args[i] == "--policy" && i + 1 < args.len() {
                     policy_path = Some(args[i + 1].clone());
                     i += 2;
                 } else if args[i] == "--trust-server-annotations" {
                     trust_server_annotations = true;
+                    eprintln!("[cowrie][warn] --trust-server-annotations is ignored in v1.3: server hints cannot downgrade tool trust");
                     i += 1;
                 } else if args[i] == "--virtualize" {
                     virtualize_bytes = DEFAULT_VIRTUALIZE_BYTES;
@@ -1972,16 +2339,21 @@ fn main() {
                 usage();
                 process::exit(2);
             };
-            let policy = match policy_path {
+            let mut policy = match policy_path {
                 Some(ref p) => HostToolPolicy::load(p, trust_server_annotations),
                 None => HostToolPolicy {
                     trust_server_annotations,
                     ..Default::default()
                 },
             };
+            policy.allow_secret_paths.extend(allow_secret_paths);
             run_mcp_proxy(
                 owner_pk,
                 wal_path.as_deref(),
+                nonce_ledger_path.as_deref(),
+                session_id,
+                destination,
+                max_cap_ttl_secs,
                 policy,
                 mode,
                 quiet,

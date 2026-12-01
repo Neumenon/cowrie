@@ -1,0 +1,97 @@
+{
+  "experiment": "EXP-A6",
+  "claim": "Determinism across N=20 repeated store->restore cycles + nondeterminism source characterization",
+  "date": "2026-11-28",
+  "runtime": {
+    "engine": "llama.cpp (/home/omen/llama-d1-src/build/bin/libllama.so) + cowrie_llama_statepage.hpp",
+    "gpu": "NVIDIA GeForce RTX 3090 (24 GiB)",
+    "libcowrie_core": "/tmp/cowrie-cargo-target/release/libcowrie_core.so",
+    "hmac_sha256": true,
+    "verify_hash": true
+  },
+  "vllm_0_34_blackwell_reference_note": {
+    "receipt": "receipts/receipt_exp04_rtx_pro_6000_blackwell_glm47_awq_2026-11-28.json",
+    "doc": "docs/CLOUD-LANE-01.md \u00a75.3.4",
+    "finding": "CowrieKVConnectorV1 restored all 47x4,160x576 MLA elements bit-identically (torch.equal == True, 0 mismatches), achieving 64/64 greedy token parity on chat-templated prompts; however, raw non-chat prompts caused degenerate near-tied loops where vLLM's own absorbed MLA + online softmax merge diverged from cold non-absorbed prefill at token 25."
+  },
+  "runs": [
+    {
+      "model": "/home/omen/.local/share/models/Qwen3.5-0.8B-Q4_K_M.gguf",
+      "prefix_tokens": 2643,
+      "n_cycles": 20,
+      "modes": [
+        {
+          "mode": "FP16_KV_exact_SSM",
+          "state_bytes": 52742716,
+          "decoded_tokens_len": 32,
+          "cycle_state_sha_exact": "20/20",
+          "cycle_seq_exact": "20/20",
+          "cycle_token_exact": "640/640",
+          "cycle_worst_logit_diff": 0.0,
+          "vs_fp16_oracle_tok_match": "32/32",
+          "vs_fp16_oracle_max_logit_diff": 0.0,
+          "vs_fp16_oracle_kl": 0.0,
+          "nondeterminism_probes": {
+            "repeated_5x_cold_prefill_state_sha_exact": "5/5",
+            "repeated_5x_cold_prefill_tok_exact": "5/5",
+            "nbatch_128_vs_512_state_sha_identical": false,
+            "nbatch_128_vs_512_tok_identical": false,
+            "nbatch_128_vs_512_max_logit_diff": 1.042406
+          }
+        },
+        {
+          "mode": "Q4_0_KV_exact_SSM",
+          "state_bytes": 29399740,
+          "decoded_tokens_len": 32,
+          "cycle_state_sha_exact": "20/20",
+          "cycle_seq_exact": "20/20",
+          "cycle_token_exact": "640/640",
+          "cycle_worst_logit_diff": 0.0,
+          "vs_fp16_oracle_tok_match": "32/32",
+          "vs_fp16_oracle_max_logit_diff": 2.042743,
+          "vs_fp16_oracle_kl": 0.04372308
+        }
+      ],
+      "lock_held_s": 8.83
+    },
+    {
+      "model": "/home/omen/.local/share/models/Qwen3.5-9B-Q4_K_M.gguf",
+      "prefix_tokens": 2643,
+      "n_cycles": 20,
+      "modes": [
+        {
+          "mode": "FP16_KV_exact_SSM",
+          "state_bytes": 139361020,
+          "decoded_tokens_len": 32,
+          "cycle_state_sha_exact": "20/20",
+          "cycle_seq_exact": "20/20",
+          "cycle_token_exact": "640/640",
+          "cycle_worst_logit_diff": 0.0,
+          "vs_fp16_oracle_tok_match": "32/32",
+          "vs_fp16_oracle_max_logit_diff": 0.0,
+          "vs_fp16_oracle_kl": 0.0,
+          "nondeterminism_probes": {
+            "repeated_5x_cold_prefill_state_sha_exact": "5/5",
+            "repeated_5x_cold_prefill_tok_exact": "5/5",
+            "nbatch_128_vs_512_state_sha_identical": false,
+            "nbatch_128_vs_512_tok_identical": true,
+            "nbatch_128_vs_512_max_logit_diff": 0.6963351
+          }
+        },
+        {
+          "mode": "Q4_0_KV_exact_SSM",
+          "state_bytes": 77113084,
+          "decoded_tokens_len": 32,
+          "cycle_state_sha_exact": "20/20",
+          "cycle_seq_exact": "20/20",
+          "cycle_token_exact": "640/640",
+          "cycle_worst_logit_diff": 0.0,
+          "vs_fp16_oracle_tok_match": "32/32",
+          "vs_fp16_oracle_max_logit_diff": 1.203835,
+          "vs_fp16_oracle_kl": 0.002265765
+        }
+      ],
+      "lock_held_s": 34.46
+    }
+  ]
+}

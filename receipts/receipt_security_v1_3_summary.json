@@ -1,0 +1,97 @@
+{
+  "suite": "cowrie_v1_3_security_adversarial_fuzz",
+  "version": "1.3.0",
+  "timestamp_utc": "2026-12-01T00:37:42Z",
+  "attack_classes_total": 12,
+  "attack_classes_passed": 12,
+  "total_attack_attempts": 205,
+  "total_attacks_refused": 205,
+  "refusal_rate_pct": 100.0,
+  "verdict": "SECURITY_DONE",
+  "classes": [
+    {
+      "attack_class": "SEC-01_replay_in_process_and_cross_restart",
+      "attempts": 20,
+      "refused": 20,
+      "passed": true,
+      "receipt": "receipts/security/receipt_sec-01_replay_in_process_and_cross_restart.json"
+    },
+    {
+      "attack_class": "SEC-02_stateless_challenge_replay_impossible",
+      "attempts": 31,
+      "refused": 31,
+      "passed": true,
+      "receipt": "receipts/security/receipt_sec-02_stateless_challenge_replay_impossible.json"
+    },
+    {
+      "attack_class": "SEC-03_v1_downgrade_rejection",
+      "attempts": 10,
+      "refused": 10,
+      "passed": true,
+      "receipt": "receipts/security/receipt_sec-03_v1_downgrade_rejection.json"
+    },
+    {
+      "attack_class": "SEC-04_token_mutation_and_truncation",
+      "attempts": 55,
+      "refused": 55,
+      "passed": true,
+      "receipt": "receipts/security/receipt_sec-04_token_mutation_and_truncation.json"
+    },
+    {
+      "attack_class": "SEC-05_argument_substitution",
+      "attempts": 12,
+      "refused": 12,
+      "passed": true,
+      "receipt": "receipts/security/receipt_sec-05_argument_substitution.json"
+    },
+    {
+      "attack_class": "SEC-06_cross_tool_and_action_reuse",
+      "attempts": 8,
+      "refused": 8,
+      "passed": true,
+      "receipt": "receipts/security/receipt_sec-06_cross_tool_and_action_reuse.json"
+    },
+    {
+      "attack_class": "SEC-07_cross_destination_and_session_reuse",
+      "attempts": 8,
+      "refused": 8,
+      "passed": true,
+      "receipt": "receipts/security/receipt_sec-07_cross_destination_and_session_reuse.json"
+    },
+    {
+      "attack_class": "SEC-08_expiry_skew_and_overlong_ttl",
+      "attempts": 6,
+      "refused": 6,
+      "passed": true,
+      "receipt": "receipts/security/receipt_sec-08_expiry_skew_and_overlong_ttl.json"
+    },
+    {
+      "attack_class": "SEC-09_fail_closed_cabi_pins_and_tampered_cid",
+      "attempts": 12,
+      "refused": 12,
+      "passed": true,
+      "receipt": "receipts/security/receipt_sec-09_fail_closed_cabi_pins_and_tampered_cid.json"
+    },
+    {
+      "attack_class": "SEC-10_taint_laundering_below_floor_and_all_layers",
+      "attempts": 20,
+      "refused": 20,
+      "passed": true,
+      "receipt": "receipts/security/receipt_sec-10_taint_laundering_below_floor_and_all_layers.json"
+    },
+    {
+      "attack_class": "SEC-11_secret_paths_unknown_tools_and_refusal_logging",
+      "attempts": 15,
+      "refused": 15,
+      "passed": true,
+      "receipt": "receipts/security/receipt_sec-11_secret_paths_unknown_tools_and_refusal_logging.json"
+    },
+    {
+      "attack_class": "SEC-12_malicious_mcp_server_tool_list_lies",
+      "attempts": 8,
+      "refused": 8,
+      "passed": true,
+      "receipt": "receipts/security/receipt_sec-12_malicious_mcp_server_tool_list_lies.json"
+    }
+  ]
+}

@@ -14,7 +14,11 @@ use crate::canonical::{
     decode_frame_strict, encode_frame, parse_json_to_value, value_to_compact_json,
     verify_frame_zero_alloc,
 };
-use crate::ed25519::{action_from_code, ed25519_public_key, DeclassificationToken};
+use crate::ed25519::{
+    action_from_code, canonical_args_hash_json, ed25519_public_key, ed25519_sign,
+    ed25519_verify_strict, CapabilityTokenV2, DeclassificationToken,
+};
+use crate::evidence::verify_evidence_bundle_offline;
 #[cfg(unix)]
 use crate::ivf::{ColocatedIvfReader, IvfSearchHit};
 use crate::lens::{
@@ -548,6 +552,46 @@ pub unsafe extern "C" fn cowrie_shard_pack_single(
     })
 }
 
+/// Pack multiple canonical `COWR` frames into a 16 KB-aligned `CWRF` shard buffer in memory.
+#[no_mangle]
+pub unsafe extern "C" fn cowrie_shard_pack_many(
+    frame_ptrs: *const *const u8,
+    frame_lens: *const usize,
+    frame_count: usize,
+    out_buf: *mut CowrieBuf,
+) -> c_int {
+    ffi_code(|| {
+        if out_buf.is_null()
+            || frame_count == 0
+            || frame_ptrs.is_null()
+            || frame_lens.is_null()
+        {
+            return CowrieError::InvalidContract.code();
+        }
+        *out_buf = CowrieBuf::empty();
+        let ptrs = std::slice::from_raw_parts(frame_ptrs, frame_count);
+        let lens = std::slice::from_raw_parts(frame_lens, frame_count);
+        let mut frames: Vec<&[u8]> = Vec::with_capacity(frame_count);
+        for i in 0..frame_count {
+            if ptrs[i].is_null() && lens[i] > 0 {
+                return CowrieError::Truncated.code();
+            }
+            let fb = if lens[i] == 0 {
+                &[]
+            } else {
+                std::slice::from_raw_parts(ptrs[i], lens[i])
+            };
+            if let Err(e) = verify_frame_zero_alloc(fb) {
+                return e.code();
+            }
+            frames.push(fb);
+        }
+        let shard = build_shard_16kb(&frames, &[], 0);
+        *out_buf = CowrieBuf::from_vec(shard);
+        0
+    })
+}
+
 /// Verify an in-memory `StatePage` byte slice (`CWSP` + optional HMAC + 4 MiB Merkle payload).
 #[no_mangle]
 pub unsafe extern "C" fn cowrie_statepage_verify_bytes(
@@ -565,6 +609,10 @@ pub unsafe extern "C" fn cowrie_statepage_verify_bytes(
         // [FORMAL-F15] Fail closed if caller passes NULL hmac_key with non-zero hmac_len.
         if hmac_key.is_null() && hmac_len > 0 {
             return CowrieError::AuthMacMismatch.code();
+        }
+        // Fail-closed C-ABI contract: `verify_hash == 0` is unconditionally rejected.
+        if verify_hash == 0 {
+            return CowrieError::InvalidContract.code();
         }
         let slice = if len == 0 { &[] } else { std::slice::from_raw_parts(data, len) };
         let key_opt = if hmac_len > 0 {
@@ -707,6 +755,65 @@ pub unsafe extern "C" fn cowrie_statepage_save_ext(
     })
 }
 
+/// Extended atomic `StatePage` save with explicit `durable` flag (`1` = fsync file+dir, `0` = atomic rename without fsync).
+#[no_mangle]
+pub unsafe extern "C" fn cowrie_statepage_save_ext_opts(
+    path_cstr: *const c_char,
+    model_sha_cstr: *const c_char,
+    doc_cid_cstr: *const c_char,
+    runtime_id_cstr: *const c_char,
+    layout_ver: u16,
+    ctx_tokens: u32,
+    kv_quant: u8,
+    ssm_dtype: u8,
+    state_data: *const u8,
+    state_len: usize,
+    durable: u8,
+) -> c_int {
+    ffi_code(|| {
+        if path_cstr.is_null() || model_sha_cstr.is_null() || doc_cid_cstr.is_null() || (state_data.is_null() && state_len > 0) {
+            return CowrieError::InvalidContract.code();
+        }
+        let path = match CStr::from_ptr(path_cstr).to_str() {
+            Ok(s) => Path::new(s),
+            Err(_) => return CowrieError::InvalidUtf8.code(),
+        };
+        let model_sha = match CStr::from_ptr(model_sha_cstr).to_str() {
+            Ok(s) => s,
+            Err(_) => return CowrieError::InvalidUtf8.code(),
+        };
+        let doc_cid = match CStr::from_ptr(doc_cid_cstr).to_str() {
+            Ok(s) => s,
+            Err(_) => return CowrieError::InvalidUtf8.code(),
+        };
+        let runtime_id = if runtime_id_cstr.is_null() {
+            ""
+        } else {
+            match CStr::from_ptr(runtime_id_cstr).to_str() {
+                Ok(s) => s,
+                Err(_) => return CowrieError::InvalidUtf8.code(),
+            }
+        };
+        let slice = if state_len == 0 { &[] } else { std::slice::from_raw_parts(state_data, state_len) };
+        match crate::shard::save_statepage_atomic_ext_opts(
+            path,
+            model_sha,
+            doc_cid,
+            runtime_id,
+            layout_ver,
+            ctx_tokens,
+            kv_quant,
+            ssm_dtype,
+            slice,
+            None,
+            durable != 0,
+        ) {
+            Ok(_) => 0,
+            Err(e) => e.code(),
+        }
+    })
+}
+
 /// Open, `mmap`, strictly verify 16 KB alignment + `model_sha` contract + optional full hash.
 #[no_mangle]
 pub unsafe extern "C" fn cowrie_statepage_open(
@@ -770,6 +877,8 @@ pub unsafe extern "C" fn cowrie_statepage_open_full(
 }
 
 /// Strict StatePage opener enforcing `model_sha`, `doc_cid`, `runtime_id`, `kv_quant`, `ssm_dtype`, ownership, and HMAC/Merkle.
+/// Fail-closed C-ABI contract: NULL or empty `expected_model_sha`, `expected_doc_cid`, `expected_runtime_id`,
+/// or `verify_hash == 0` are unconditionally rejected with `ERR_INVALID_CONTRACT` (never silently defaulted).
 #[no_mangle]
 pub unsafe extern "C" fn cowrie_statepage_open_strict(
     path_cstr: *const c_char,
@@ -786,36 +895,32 @@ pub unsafe extern "C" fn cowrie_statepage_open_strict(
             return CowrieError::InvalidContract.code();
         }
         *out_handle = ptr::null_mut();
+        if verify_hash == 0
+            || expected_model_sha_cstr.is_null()
+            || expected_doc_cid_cstr.is_null()
+            || expected_runtime_id_cstr.is_null()
+        {
+            return CowrieError::InvalidContract.code();
+        }
         let path = match CStr::from_ptr(path_cstr).to_str() {
-            Ok(s) => Path::new(s),
+            Ok(s) if !s.is_empty() => Path::new(s),
+            Ok(_) => return CowrieError::InvalidContract.code(),
             Err(_) => return CowrieError::InvalidUtf8.code(),
         };
-        let exp_model = if expected_model_sha_cstr.is_null() {
-            None
-        } else {
-            match CStr::from_ptr(expected_model_sha_cstr).to_str() {
-                Ok(s) if !s.is_empty() => Some(s),
-                Ok(_) => None,
-                Err(_) => return CowrieError::InvalidUtf8.code(),
-            }
+        let exp_model = match CStr::from_ptr(expected_model_sha_cstr).to_str() {
+            Ok(s) if !s.is_empty() => s,
+            Ok(_) => return CowrieError::InvalidContract.code(),
+            Err(_) => return CowrieError::InvalidUtf8.code(),
         };
-        let exp_doc = if expected_doc_cid_cstr.is_null() {
-            None
-        } else {
-            match CStr::from_ptr(expected_doc_cid_cstr).to_str() {
-                Ok(s) if !s.is_empty() => Some(s),
-                Ok(_) => None,
-                Err(_) => return CowrieError::InvalidUtf8.code(),
-            }
+        let exp_doc = match CStr::from_ptr(expected_doc_cid_cstr).to_str() {
+            Ok(s) if !s.is_empty() => s,
+            Ok(_) => return CowrieError::InvalidContract.code(),
+            Err(_) => return CowrieError::InvalidUtf8.code(),
         };
-        let exp_rt = if expected_runtime_id_cstr.is_null() {
-            None
-        } else {
-            match CStr::from_ptr(expected_runtime_id_cstr).to_str() {
-                Ok(s) if !s.is_empty() => Some(s),
-                Ok(_) => None,
-                Err(_) => return CowrieError::InvalidUtf8.code(),
-            }
+        let exp_rt = match CStr::from_ptr(expected_runtime_id_cstr).to_str() {
+            Ok(s) if !s.is_empty() => s,
+            Ok(_) => return CowrieError::InvalidContract.code(),
+            Err(_) => return CowrieError::InvalidUtf8.code(),
         };
         if expected_kv_quant > 255 || expected_ssm_dtype > 255 {
             return CowrieError::InvalidContract.code();
@@ -825,13 +930,13 @@ pub unsafe extern "C" fn cowrie_statepage_open_strict(
 
         match MappedStatePage::open_verified_strict(
             path,
-            exp_model,
-            exp_doc,
-            exp_rt,
+            Some(exp_model),
+            Some(exp_doc),
+            Some(exp_rt),
             exp_kvq,
             exp_ssm,
             None,
-            verify_hash != 0,
+            true,
         ) {
             Ok(mapped) => {
                 // Guaranteed NUL-free by `is_lower_hex_64` in `parse_statepage_meta_with_hmac`,
@@ -1056,6 +1161,92 @@ pub unsafe extern "C" fn cowrie_ed25519_pubkey(
     })
 }
 
+/// Sign an arbitrary domain-separated byte message using RFC 8032 Ed25519.
+#[no_mangle]
+pub unsafe extern "C" fn cowrie_ed25519_sign_msg(
+    seed_32: *const u8,
+    msg: *const u8,
+    msg_len: usize,
+    out_sig_64: *mut u8,
+) -> c_int {
+    ffi_code(|| {
+        if seed_32.is_null() || out_sig_64.is_null() || (msg.is_null() && msg_len > 0) {
+            return CowrieError::InvalidContract.code();
+        }
+        let seed: &[u8; 32] = std::slice::from_raw_parts(seed_32, 32).try_into().unwrap();
+        let slice = if msg_len == 0 {
+            &[]
+        } else {
+            std::slice::from_raw_parts(msg, msg_len)
+        };
+        let sig = ed25519_sign(seed, slice);
+        ptr::copy_nonoverlapping(sig.as_ptr(), out_sig_64, 64);
+        0
+    })
+}
+
+/// Strictly verify an RFC 8032 Ed25519 signature over an arbitrary domain-separated byte message.
+#[no_mangle]
+pub unsafe extern "C" fn cowrie_ed25519_verify_msg(
+    pubkey_32: *const u8,
+    msg: *const u8,
+    msg_len: usize,
+    sig_64: *const u8,
+) -> c_int {
+    ffi_code(|| {
+        if pubkey_32.is_null() || sig_64.is_null() || (msg.is_null() && msg_len > 0) {
+            return CowrieError::InvalidContract.code();
+        }
+        let pk: &[u8; 32] = std::slice::from_raw_parts(pubkey_32, 32).try_into().unwrap();
+        let sig: &[u8; 64] = std::slice::from_raw_parts(sig_64, 64).try_into().unwrap();
+        let slice = if msg_len == 0 {
+            &[]
+        } else {
+            std::slice::from_raw_parts(msg, msg_len)
+        };
+        if ed25519_verify_strict(pk, slice, sig) {
+            0
+        } else {
+            CowrieError::AuthMacMismatch.code()
+        }
+    })
+}
+
+/// Offline-verify a portable `CWRF` `EvidenceBundle` shard against a pinned 32-byte tenant root
+/// Ed25519 pubkey (and optional 34-byte expected Merkle root). Writes a JSON report to `*out_json`.
+#[no_mangle]
+pub unsafe extern "C" fn cowrie_evidence_verify_bundle(
+    bundle_ptr: *const u8,
+    bundle_len: usize,
+    root_pubkey_32: *const u8,
+    expected_merkle_34_or_null: *const u8,
+    out_json: *mut CowrieBuf,
+) -> c_int {
+    ffi_code(|| {
+        if bundle_ptr.is_null() || bundle_len == 0 || root_pubkey_32.is_null() {
+            return CowrieError::InvalidContract.code();
+        }
+        let shard = std::slice::from_raw_parts(bundle_ptr, bundle_len);
+        let root_pk: &[u8; 32] = std::slice::from_raw_parts(root_pubkey_32, 32).try_into().unwrap();
+        let exp_merkle = if expected_merkle_34_or_null.is_null() {
+            None
+        } else {
+            let mut r = [0u8; 34];
+            r.copy_from_slice(std::slice::from_raw_parts(expected_merkle_34_or_null, 34));
+            Some(r)
+        };
+        match verify_evidence_bundle_offline(shard, root_pk, exp_merkle.as_ref()) {
+            Ok(report) => {
+                if !out_json.is_null() {
+                    *out_json = CowrieBuf::from_string(report.to_json_string());
+                }
+                0
+            }
+            Err(e) => e.code(),
+        }
+    })
+}
+
 #[no_mangle]
 pub unsafe extern "C" fn cowrie_declassify_sign(
     seed_32: *const u8,
@@ -1108,6 +1299,191 @@ pub unsafe extern "C" fn cowrie_declassify_verify(
             signature: sig,
         };
         match tok.verify(pk, act, now_unix_secs) {
+            Ok(()) => 0,
+            Err(e) => e.code(),
+        }
+    })
+}
+
+/// Compute the canonical 32-byte SHA-256 hash of a tool's JSON arguments (stripping `_cowrie_*` control keys).
+#[no_mangle]
+pub unsafe extern "C" fn cowrie_canonical_args_hash(
+    args_json_utf8: *const u8,
+    args_json_len: usize,
+    out_hash_32: *mut u8,
+) -> c_int {
+    ffi_code(|| {
+        if out_hash_32.is_null() || (args_json_utf8.is_null() && args_json_len > 0) {
+            return CowrieError::InvalidContract.code();
+        }
+        let slice = if args_json_len == 0 {
+            &[]
+        } else {
+            std::slice::from_raw_parts(args_json_utf8, args_json_len)
+        };
+        match canonical_args_hash_json(slice) {
+            Ok(h) => {
+                ptr::copy_nonoverlapping(h.as_ptr(), out_hash_32, 32);
+                0
+            }
+            Err(e) => e.code(),
+        }
+    })
+}
+
+/// Sign a Capability V2 token (`COWRIE_CAP_V2\0`) bound to target CID, action, tool name, canonical args hash,
+/// destination/audience, session id, issued_at, short expiry, and single-use 16-byte nonce.
+#[no_mangle]
+pub unsafe extern "C" fn cowrie_cap_v2_sign(
+    seed_32: *const u8,
+    target_cid_34: *const u8,
+    action_code: u8,
+    tool_utf8: *const u8,
+    tool_len: usize,
+    args_hash_32: *const u8,
+    dest_utf8: *const u8,
+    dest_len: usize,
+    sess_utf8: *const u8,
+    sess_len: usize,
+    issued_at_unix_secs: u64,
+    expiry_unix_secs: u64,
+    nonce_16: *const u8,
+    out_sig_64: *mut u8,
+) -> c_int {
+    ffi_code(|| {
+        if seed_32.is_null()
+            || target_cid_34.is_null()
+            || args_hash_32.is_null()
+            || nonce_16.is_null()
+            || out_sig_64.is_null()
+            || tool_utf8.is_null()
+            || tool_len == 0
+            || dest_utf8.is_null()
+            || dest_len == 0
+            || sess_utf8.is_null()
+            || sess_len == 0
+        {
+            return CowrieError::InvalidContract.code();
+        }
+        let Some(act) = action_from_code(action_code) else {
+            return CowrieError::InvalidContract.code();
+        };
+        let Ok(tool) = std::str::from_utf8(std::slice::from_raw_parts(tool_utf8, tool_len)) else {
+            return CowrieError::InvalidUtf8.code();
+        };
+        let Ok(dest) = std::str::from_utf8(std::slice::from_raw_parts(dest_utf8, dest_len)) else {
+            return CowrieError::InvalidUtf8.code();
+        };
+        let Ok(sess) = std::str::from_utf8(std::slice::from_raw_parts(sess_utf8, sess_len)) else {
+            return CowrieError::InvalidUtf8.code();
+        };
+        let seed: &[u8; 32] = std::slice::from_raw_parts(seed_32, 32).try_into().unwrap();
+        let mut cid = [0u8; 34];
+        cid.copy_from_slice(std::slice::from_raw_parts(target_cid_34, 34));
+        let mut ahash = [0u8; 32];
+        ahash.copy_from_slice(std::slice::from_raw_parts(args_hash_32, 32));
+        let mut nonce = [0u8; 16];
+        nonce.copy_from_slice(std::slice::from_raw_parts(nonce_16, 16));
+        match CapabilityTokenV2::sign(
+            seed,
+            cid,
+            act,
+            tool,
+            ahash,
+            dest,
+            sess,
+            issued_at_unix_secs,
+            expiry_unix_secs,
+            nonce,
+        ) {
+            Ok(tok) => {
+                ptr::copy_nonoverlapping(tok.signature.as_ptr(), out_sig_64, 64);
+                0
+            }
+            Err(e) => e.code(),
+        }
+    })
+}
+
+/// Strictly verify a Capability V2 token (`COWRIE_CAP_V2\0`) against all bound call parameters and TTL limits.
+#[no_mangle]
+pub unsafe extern "C" fn cowrie_cap_v2_verify(
+    pubkey_32: *const u8,
+    target_cid_34: *const u8,
+    action_code: u8,
+    tool_utf8: *const u8,
+    tool_len: usize,
+    args_hash_32: *const u8,
+    dest_utf8: *const u8,
+    dest_len: usize,
+    sess_utf8: *const u8,
+    sess_len: usize,
+    issued_at_unix_secs: u64,
+    expiry_unix_secs: u64,
+    nonce_16: *const u8,
+    sig_64: *const u8,
+    now_unix_secs: u64,
+    max_ttl_secs: u64,
+) -> c_int {
+    ffi_code(|| {
+        if pubkey_32.is_null()
+            || target_cid_34.is_null()
+            || args_hash_32.is_null()
+            || nonce_16.is_null()
+            || sig_64.is_null()
+            || tool_utf8.is_null()
+            || tool_len == 0
+            || dest_utf8.is_null()
+            || dest_len == 0
+            || sess_utf8.is_null()
+            || sess_len == 0
+        {
+            return CowrieError::InvalidContract.code();
+        }
+        let Some(act) = action_from_code(action_code) else {
+            return CowrieError::InvalidContract.code();
+        };
+        let Ok(tool) = std::str::from_utf8(std::slice::from_raw_parts(tool_utf8, tool_len)) else {
+            return CowrieError::InvalidUtf8.code();
+        };
+        let Ok(dest) = std::str::from_utf8(std::slice::from_raw_parts(dest_utf8, dest_len)) else {
+            return CowrieError::InvalidUtf8.code();
+        };
+        let Ok(sess) = std::str::from_utf8(std::slice::from_raw_parts(sess_utf8, sess_len)) else {
+            return CowrieError::InvalidUtf8.code();
+        };
+        let pk: &[u8; 32] = std::slice::from_raw_parts(pubkey_32, 32).try_into().unwrap();
+        let mut cid = [0u8; 34];
+        cid.copy_from_slice(std::slice::from_raw_parts(target_cid_34, 34));
+        let mut ahash = [0u8; 32];
+        ahash.copy_from_slice(std::slice::from_raw_parts(args_hash_32, 32));
+        let mut nonce = [0u8; 16];
+        nonce.copy_from_slice(std::slice::from_raw_parts(nonce_16, 16));
+        let mut sig = [0u8; 64];
+        sig.copy_from_slice(std::slice::from_raw_parts(sig_64, 64));
+        let tok = CapabilityTokenV2 {
+            target_cid: cid,
+            action: act,
+            tool_name: tool.to_string(),
+            args_hash: ahash,
+            destination: dest.to_string(),
+            session_id: sess.to_string(),
+            issued_at_unix_secs,
+            expiry_unix_secs,
+            nonce,
+            signature: sig,
+        };
+        match tok.verify(
+            pk,
+            &cid,
+            act,
+            tool,
+            &ahash,
+            dest,
+            sess,
+            now_unix_secs,
+            max_ttl_secs,
+        ) {
             Ok(()) => 0,
             Err(e) => e.code(),
         }

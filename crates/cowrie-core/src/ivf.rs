@@ -505,6 +505,25 @@ pub struct ColocatedIvfReader {
 }
 
 #[cfg(unix)]
+fn verify_zero_range(file: &File, start: u64, end: u64) -> Result<(), CowrieError> {
+    if start >= end {
+        return Ok(());
+    }
+    let mut cur = start;
+    let mut buf = [0u8; PAGE_ALIGN];
+    while cur < end {
+        let take = ((end - cur) as usize).min(buf.len());
+        file.read_exact_at(&mut buf[..take], cur)
+            .map_err(|_| CowrieError::Truncated)?;
+        if buf[..take].iter().any(|&b| b != 0) {
+            return Err(CowrieError::NonZeroPad);
+        }
+        cur += take as u64;
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
 impl ColocatedIvfReader {
     #[inline]
     pub fn file_read_at(&self, buf: &mut [u8], offset: u64) -> std::io::Result<()> {
@@ -526,8 +545,9 @@ impl ColocatedIvfReader {
             return Err(CowrieError::Truncated);
         }
 
-        let mut hdr = [0u8; 32];
-        file.read_exact_at(&mut hdr, 0).map_err(|_| CowrieError::Truncated)?;
+        let mut hdr_page = [0u8; PAGE_ALIGN];
+        file.read_exact_at(&mut hdr_page, 0).map_err(|_| CowrieError::Truncated)?;
+        let hdr = &hdr_page[0..32];
         if &hdr[0..4] != IVF_MAGIC {
             return Err(CowrieError::BadMagic);
         }
@@ -549,6 +569,10 @@ impl ColocatedIvfReader {
         {
             return Err(CowrieError::UnalignedArena);
         }
+        // [FINDING-04] Enforce canonical zero-padding on header slack [32..PAGE_ALIGN)
+        if hdr_page[32..].iter().any(|&b| b != 0) {
+            return Err(CowrieError::NonZeroPad);
+        }
 
         let cent_bytes = k.checked_mul(dim).ok_or(CowrieError::AllocLimit)?;
         if cent_bytes > MAX_IVF_CENTROID_BYTES {
@@ -560,6 +584,10 @@ impl ColocatedIvfReader {
         if cent_end > off_toc || cent_end > file_len || toc_end > file_len {
             return Err(CowrieError::Truncated);
         }
+
+        // [FINDING-04] Enforce zero-padding on any gap before centroids and centroid tail slack
+        verify_zero_range(&file, PAGE_ALIGN as u64, off_cent)?;
+        verify_zero_range(&file, cent_end, off_toc)?;
 
         let mut cent_raw = vec![0u8; cent_bytes];
         file.read_exact_at(&mut cent_raw, off_cent).map_err(|_| CowrieError::Truncated)?;
@@ -613,6 +641,10 @@ impl ColocatedIvfReader {
             }
         }
 
+        // [FINDING-04] Enforce zero-padding on TOC tail slack up to first cluster (or EOF if k == 0)
+        let first_cluster_off = spans.first().map(|&(s, _)| s).unwrap_or(file_len);
+        verify_zero_range(&file, toc_end, first_cluster_off)?;
+
         Ok(Self { file, k, dim, centroids, toc })
     }
 
@@ -651,6 +683,7 @@ impl ColocatedIvfReader {
         let mut per_cluster_hits: Vec<Vec<IvfSearchHit>> = vec![Vec::new(); chosen.len()];
         let hits_ptr = per_cluster_hits.as_mut_ptr() as usize;
         let io_failed = AtomicBool::new(false);
+        let pad_failed = AtomicBool::new(false);
         let dim = self.dim;
         let file = &self.file;
 
@@ -663,6 +696,12 @@ impl ColocatedIvfReader {
             }
             let cnt = entry.vec_count as usize;
             let eb = cnt * dim;
+            let used_bytes = eb + cnt * 16;
+            // [FINDING-04] Enforce canonical zero-padding on cluster block tail slack
+            if buf[used_bytes..].iter().any(|&b| b != 0) {
+                pad_failed.store(true, Ordering::Release);
+                return;
+            }
             let mut local_hits = Vec::new();
             for j in 0..cnt {
                 let m_bytes: &[u8; 16] = buf[eb + j * 16..eb + (j + 1) * 16].try_into().unwrap();
@@ -692,6 +731,9 @@ impl ColocatedIvfReader {
 
         if io_failed.load(Ordering::Acquire) {
             return Err(CowrieError::IoError);
+        }
+        if pad_failed.load(Ordering::Acquire) {
+            return Err(CowrieError::NonZeroPad);
         }
 
         let mut all: Vec<IvfSearchHit> = per_cluster_hits.into_iter().flatten().collect();

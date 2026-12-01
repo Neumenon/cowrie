@@ -1,12 +1,18 @@
-"""Python ctypes binding over the single audited Rust `libcowrie_core` shared library (v1.2)."""
+"""Python ctypes binding over the single audited Rust `libcowrie_core` shared library (v1.3)."""
 
 import ctypes
+import hashlib
+import hmac as _hmac
 import json
 import os
 import stat
+import struct
 import sys
+import time
 from pathlib import Path
-from typing import List, Sequence
+from typing import Any, Dict, List, Optional, Sequence
+
+__version__ = "1.3.0"
 
 AUTH_SYS_POLICY    = 0x01
 AUTH_VERIFIED_TOOL = 0x02
@@ -17,6 +23,12 @@ BIT_TAINTED        = 0x80
 EPI_OBSERVED  = 0x01
 EPI_DERIVED   = 0x02
 EPI_ESTIMATED = 0x03
+
+DEFAULT_MAX_CAP_TTL_SECS = 300
+MAX_CLOCK_SKEW_SECS = 30
+_NONCE_LEDGER_MAGIC = b"CWNL0002"
+_NONCE_RECORD_BYTES = 24
+_CHALLENGE_V2_DOMAIN = b"COWRIE_CHAL_V2\x00"
 
 ACTION_CODES = {
     "read_only": 0,
@@ -81,9 +93,9 @@ class CowrieError(Exception):
 
 
 def _load_compatible_lib(path: Path):
-    """Load a candidate `libcowrie_core` and verify it exports the required v1.2 ABI symbols."""
+    """Load a candidate `libcowrie_core` and verify it exports the required v1.3 ABI symbols."""
     lib = ctypes.CDLL(str(path))
-    if not hasattr(lib, "cowrie_query_frame_slice"):
+    if not hasattr(lib, "cowrie_cap_v2_verify") or not hasattr(lib, "cowrie_evidence_verify_bundle"):
         return None
     return lib
 
@@ -177,6 +189,13 @@ _LIB.cowrie_query_frame_slice.restype = ctypes.c_int
 
 _LIB.cowrie_shard_pack_single.argtypes = [ctypes.c_char_p, ctypes.c_size_t, ctypes.POINTER(CowrieBuf)]
 _LIB.cowrie_shard_pack_single.restype = ctypes.c_int
+_LIB.cowrie_shard_pack_many.argtypes = [
+    ctypes.POINTER(ctypes.c_char_p),
+    ctypes.POINTER(ctypes.c_size_t),
+    ctypes.c_size_t,
+    ctypes.POINTER(CowrieBuf),
+]
+_LIB.cowrie_shard_pack_many.restype = ctypes.c_int
 
 _LIB.cowrie_shard_verify.argtypes = [ctypes.c_char_p, ctypes.c_size_t, ctypes.c_char_p]
 _LIB.cowrie_shard_verify.restype = ctypes.c_int
@@ -208,6 +227,17 @@ _LIB.cowrie_statepage_save_ext.argtypes = [
     ctypes.c_void_p, ctypes.c_size_t,
 ]
 _LIB.cowrie_statepage_save_ext.restype = ctypes.c_int
+
+_HAS_STATEPAGE_SAVE_EXT_OPTS = hasattr(_LIB, "cowrie_statepage_save_ext_opts")
+if _HAS_STATEPAGE_SAVE_EXT_OPTS:
+    _LIB.cowrie_statepage_save_ext_opts.argtypes = [
+        ctypes.c_char_p, ctypes.c_char_p, ctypes.c_char_p,
+        ctypes.c_char_p, ctypes.c_uint16,
+        ctypes.c_uint32, ctypes.c_uint8, ctypes.c_uint8,
+        ctypes.c_void_p, ctypes.c_size_t,
+        ctypes.c_uint8,
+    ]
+    _LIB.cowrie_statepage_save_ext_opts.restype = ctypes.c_int
 
 _LIB.cowrie_statepage_open_full.argtypes = [
     ctypes.c_char_p, ctypes.c_char_p, ctypes.c_char_p,
@@ -262,6 +292,32 @@ _LIB.cowrie_ivf_close.argtypes = [ctypes.c_void_p]
 
 _LIB.cowrie_ed25519_pubkey.argtypes = [ctypes.c_char_p, ctypes.c_char_p]
 _LIB.cowrie_ed25519_pubkey.restype = ctypes.c_int
+_LIB.cowrie_ed25519_sign_msg.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_size_t, ctypes.c_char_p]
+_LIB.cowrie_ed25519_sign_msg.restype = ctypes.c_int
+_LIB.cowrie_ed25519_verify_msg.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_size_t, ctypes.c_char_p]
+_LIB.cowrie_ed25519_verify_msg.restype = ctypes.c_int
+_LIB.cowrie_evidence_verify_bundle.argtypes = [
+    ctypes.c_char_p, ctypes.c_size_t, ctypes.c_char_p, ctypes.c_char_p,
+    ctypes.POINTER(CowrieBuf),
+]
+_LIB.cowrie_evidence_verify_bundle.restype = ctypes.c_int
+_LIB.cowrie_canonical_args_hash.argtypes = [ctypes.c_char_p, ctypes.c_size_t, ctypes.c_char_p]
+_LIB.cowrie_canonical_args_hash.restype = ctypes.c_int
+_LIB.cowrie_cap_v2_sign.argtypes = [
+    ctypes.c_char_p, ctypes.c_char_p, ctypes.c_uint8,
+    ctypes.c_char_p, ctypes.c_size_t, ctypes.c_char_p,
+    ctypes.c_char_p, ctypes.c_size_t, ctypes.c_char_p, ctypes.c_size_t,
+    ctypes.c_uint64, ctypes.c_uint64, ctypes.c_char_p, ctypes.c_char_p,
+]
+_LIB.cowrie_cap_v2_sign.restype = ctypes.c_int
+_LIB.cowrie_cap_v2_verify.argtypes = [
+    ctypes.c_char_p, ctypes.c_char_p, ctypes.c_uint8,
+    ctypes.c_char_p, ctypes.c_size_t, ctypes.c_char_p,
+    ctypes.c_char_p, ctypes.c_size_t, ctypes.c_char_p, ctypes.c_size_t,
+    ctypes.c_uint64, ctypes.c_uint64, ctypes.c_char_p, ctypes.c_char_p,
+    ctypes.c_uint64, ctypes.c_uint64,
+]
+_LIB.cowrie_cap_v2_verify.restype = ctypes.c_int
 _LIB.cowrie_declassify_sign.argtypes = [
     ctypes.c_char_p, ctypes.c_char_p, ctypes.c_uint8, ctypes.c_uint64, ctypes.c_char_p
 ]
@@ -364,6 +420,7 @@ def save_statepage(
     ssm_dtype: int = 0,
     runtime_id: str = "",
     layout_ver: int = 0,
+    durable: Optional[bool] = None,
 ):
     keepalive = None
     if isinstance(state_bytes, bytes):
@@ -386,18 +443,33 @@ def save_statepage(
             raw_copy = mv.tobytes()
             keepalive = raw_copy
             ptr = ctypes.cast(ctypes.c_char_p(keepalive), ctypes.c_void_p)
-    rc = _LIB.cowrie_statepage_save_ext(
-        path.encode("utf-8"),
-        model_sha.encode("ascii"),
-        doc_cid.encode("ascii"),
-        runtime_id.encode("ascii") if runtime_id else None,
-        layout_ver,
-        ctx_tokens,
-        kv_quant,
-        ssm_dtype,
-        ptr,
-        nbytes,
-    )
+    if durable is not None and _HAS_STATEPAGE_SAVE_EXT_OPTS:
+        rc = _LIB.cowrie_statepage_save_ext_opts(
+            path.encode("utf-8"),
+            model_sha.encode("ascii"),
+            doc_cid.encode("ascii"),
+            runtime_id.encode("ascii") if runtime_id else None,
+            layout_ver,
+            ctx_tokens,
+            kv_quant,
+            ssm_dtype,
+            ptr,
+            nbytes,
+            1 if durable else 0,
+        )
+    else:
+        rc = _LIB.cowrie_statepage_save_ext(
+            path.encode("utf-8"),
+            model_sha.encode("ascii"),
+            doc_cid.encode("ascii"),
+            runtime_id.encode("ascii") if runtime_id else None,
+            layout_ver,
+            ctx_tokens,
+            kv_quant,
+            ssm_dtype,
+            ptr,
+            nbytes,
+        )
     _check(rc)
 
 
@@ -506,6 +578,56 @@ def ed25519_pubkey(seed_32: bytes) -> bytes:
     out = ctypes.create_string_buffer(32)
     _check(_LIB.cowrie_ed25519_pubkey(bytes(seed_32), out))
     return out.raw
+
+
+def ed25519_sign_msg(seed_32: bytes, msg: bytes) -> bytes:
+    """Sign an arbitrary domain-separated byte message using RFC 8032 Ed25519 via libcowrie_core."""
+    if not isinstance(seed_32, (bytes, bytearray)) or len(seed_32) != 32:
+        raise ValueError("seed_32 must be exactly 32 bytes")
+    if not isinstance(msg, (bytes, bytearray)):
+        raise TypeError("msg must be bytes")
+    out = ctypes.create_string_buffer(64)
+    mb = bytes(msg)
+    _check(_LIB.cowrie_ed25519_sign_msg(bytes(seed_32), mb, len(mb), out))
+    return out.raw
+
+
+def ed25519_verify_msg(pubkey_32: bytes, msg: bytes, sig_64: bytes) -> bool:
+    """Strictly verify an RFC 8032 Ed25519 signature over an arbitrary byte message."""
+    if not isinstance(pubkey_32, (bytes, bytearray)) or len(pubkey_32) != 32:
+        return False
+    if not isinstance(sig_64, (bytes, bytearray)) or len(sig_64) != 64:
+        return False
+    if not isinstance(msg, (bytes, bytearray)):
+        return False
+    mb = bytes(msg)
+    return _LIB.cowrie_ed25519_verify_msg(bytes(pubkey_32), mb, len(mb), bytes(sig_64)) == 0
+
+
+def verify_evidence_bundle(
+    bundle_bytes: bytes,
+    root_pubkey_32: bytes,
+    *,
+    expected_merkle_root: Optional[bytes] = None,
+) -> Dict[str, Any]:
+    """Offline-verify a CWRF EvidenceBundle shard via libcowrie_core (zero network)."""
+    if not isinstance(bundle_bytes, (bytes, bytearray)) or not bundle_bytes:
+        raise ValueError("bundle_bytes must be non-empty bytes")
+    if not isinstance(root_pubkey_32, (bytes, bytearray)) or len(root_pubkey_32) != 32:
+        raise ValueError("root_pubkey_32 must be exactly 32 bytes")
+    exp_m = None
+    if expected_merkle_root is not None:
+        if not isinstance(expected_merkle_root, (bytes, bytearray)) or len(expected_merkle_root) != 34:
+            raise ValueError("expected_merkle_root must be 34 bytes")
+        exp_m = bytes(expected_merkle_root)
+    buf = CowrieBuf()
+    bb = bytes(bundle_bytes)
+    _check(
+        _LIB.cowrie_evidence_verify_bundle(
+            bb, len(bb), bytes(root_pubkey_32), exp_m, ctypes.byref(buf),
+        )
+    )
+    return json.loads(_take_buf(buf).decode("utf-8"))
 
 
 def sign_declassification(seed_32: bytes, target_cid_34: bytes, action: str, expiry_unix: int) -> bytes:
@@ -795,6 +917,20 @@ def pack_single_shard(frame: bytes) -> bytes:
     return _take_buf(out)
 
 
+def pack_shard(frames: Sequence[bytes]) -> bytes:
+    """Pack one or more canonical `COWR` frames into a 16 KB-aligned `CWRF` Merkle shard."""
+    if not frames:
+        raise ValueError("pack_shard requires at least one frame")
+    fb_list = [bytes(f) for f in frames]
+    n = len(fb_list)
+    ptrs = (ctypes.c_char_p * n)(*fb_list)
+    lens = (ctypes.c_size_t * n)(*(len(f) for f in fb_list))
+    out = CowrieBuf()
+    rc = _LIB.cowrie_shard_pack_many(ptrs, lens, n, ctypes.byref(out))
+    _check(rc)
+    return _take_buf(out)
+
+
 def verify_shard(shard: bytes) -> bytes:
     root = ctypes.create_string_buffer(34)
     rc = _LIB.cowrie_shard_verify(shard, len(shard), root)
@@ -819,3 +955,538 @@ def propagate_authority(base_auth: int, parent_auths) -> int:
 
 def is_tainted(authority: int) -> bool:
     return bool(_LIB.cowrie_is_tainted(authority))
+
+
+def _serialize_args_for_hash(args: Any) -> bytes:
+    if args is None:
+        return b"{}"
+    if isinstance(args, (bytes, bytearray)):
+        return bytes(args)
+    if isinstance(args, str):
+        return args.encode("utf-8")
+    return json.dumps(args, separators=(",", ":"), allow_nan=False).encode("utf-8")
+
+
+def canonical_args_hash(args: Any) -> bytes:
+    """Compute the deterministic 32-byte SHA-256 hash of canonically COWR-encoded tool arguments."""
+    raw = _serialize_args_for_hash(args)
+    out = ctypes.create_string_buffer(32)
+    rc = _LIB.cowrie_canonical_args_hash(raw, len(raw), out)
+    _check(rc)
+    return out.raw
+
+
+def sign_capability_v2(
+    seed_32: bytes,
+    target_cid_34: bytes,
+    action: str,
+    tool_name: str,
+    args: Any,
+    destination: str,
+    session_id: str,
+    issued_at_unix: int,
+    expiry_unix: int,
+    nonce_16: Optional[bytes] = None,
+) -> Dict[str, Any]:
+    """Mint a signed Capability Token V2 (`COWRIE_CAP_V2`) bound to tool, canonical args hash,
+    destination/audience, session id, issue time, short expiry, and single-use 16-byte nonce."""
+    if not isinstance(seed_32, (bytes, bytearray)) or len(seed_32) != 32:
+        raise ValueError("seed_32 must be exactly 32 bytes")
+    if not isinstance(target_cid_34, (bytes, bytearray)) or len(target_cid_34) != 34:
+        raise ValueError("target_cid_34 must be exactly 34 bytes")
+    act_code = _validate_action_and_u64(action, issued_at_unix, expiry_unix)
+    if act_code == 0:
+        raise ValueError("Capability V2 action must be privileged")
+    if not tool_name or not destination or not session_id:
+        raise ValueError("tool_name, destination, and session_id must be non-empty")
+    if isinstance(args, (bytes, bytearray)) and len(args) == 32:
+        args_hash = bytes(args)
+    else:
+        args_hash = canonical_args_hash(args)
+    nonce = os.urandom(16) if nonce_16 is None else bytes(nonce_16)
+    if len(nonce) != 16 or nonce == bytes(16):
+        raise ValueError("nonce_16 must be 16 non-zero bytes")
+    tb = tool_name.encode("utf-8")
+    db = destination.encode("utf-8")
+    sb = session_id.encode("utf-8")
+    out_sig = ctypes.create_string_buffer(64)
+    _check(
+        _LIB.cowrie_cap_v2_sign(
+            bytes(seed_32), bytes(target_cid_34), act_code,
+            tb, len(tb), args_hash,
+            db, len(db), sb, len(sb),
+            int(issued_at_unix), int(expiry_unix), nonce, out_sig,
+        )
+    )
+    return {
+        "version": 2,
+        "cid": bytes(target_cid_34).hex(),
+        "action": action,
+        "tool": tool_name,
+        "args_hash": args_hash.hex(),
+        "destination": destination,
+        "session_id": session_id,
+        "issued_at": int(issued_at_unix),
+        "expiry": int(expiry_unix),
+        "nonce": nonce.hex(),
+        "sig": out_sig.raw.hex(),
+    }
+
+
+def verify_capability_v2(
+    pubkey_32: bytes,
+    token: Dict[str, Any],
+    *,
+    expected_target_cid_34: bytes,
+    expected_action: str,
+    expected_tool_name: str,
+    expected_args: Any,
+    expected_destination: str,
+    expected_session_id: str,
+    now_unix: int,
+    max_ttl_secs: int = DEFAULT_MAX_CAP_TTL_SECS,
+) -> bool:
+    """Strictly verify a Capability Token V2 dict against all bound fields; rejects V1 downgrades."""
+    if not isinstance(token, dict) or token.get("version") != 2:
+        return False
+    if not isinstance(pubkey_32, (bytes, bytearray)) or len(pubkey_32) != 32:
+        return False
+    if not isinstance(expected_target_cid_34, (bytes, bytearray)) or len(expected_target_cid_34) != 34:
+        return False
+    try:
+        act_code = _validate_action_and_u64(expected_action, now_unix)
+        if act_code == 0:
+            return False
+        if token.get("action") is not None and token.get("action") != expected_action:
+            return False
+        if str(token.get("cid", "")).lower() != bytes(expected_target_cid_34).hex():
+            return False
+        if token.get("tool") != expected_tool_name:
+            return False
+        if token.get("destination") != expected_destination:
+            return False
+        if token.get("session_id") != expected_session_id:
+            return False
+        iat = token.get("issued_at")
+        exp = token.get("expiry")
+        if (
+            not isinstance(iat, int) or isinstance(iat, bool) or iat < 0 or iat > _U64_MAX
+            or not isinstance(exp, int) or isinstance(exp, bool) or exp < 0 or exp > _U64_MAX
+        ):
+            return False
+        nonce_b = bytes.fromhex(str(token.get("nonce", "")))
+        sig_b = bytes.fromhex(str(token.get("sig", "")))
+        ahash_tok = bytes.fromhex(str(token.get("args_hash", "")))
+        if len(nonce_b) != 16 or len(sig_b) != 64 or len(ahash_tok) != 32:
+            return False
+        if isinstance(expected_args, (bytes, bytearray)) and len(expected_args) == 32:
+            exp_ahash = bytes(expected_args)
+        else:
+            exp_ahash = canonical_args_hash(expected_args)
+        if not _hmac.compare_digest(ahash_tok, exp_ahash):
+            return False
+    except (ValueError, TypeError, CowrieError):
+        return False
+
+    tb = expected_tool_name.encode("utf-8")
+    db = expected_destination.encode("utf-8")
+    sb = expected_session_id.encode("utf-8")
+    rc = _LIB.cowrie_cap_v2_verify(
+        bytes(pubkey_32), bytes(expected_target_cid_34), act_code,
+        tb, len(tb), exp_ahash,
+        db, len(db), sb, len(sb),
+        int(iat), int(exp), nonce_b, sig_b,
+        int(now_unix), int(max_ttl_secs),
+    )
+    return rc == 0
+
+
+class DurableNonceLedger:
+    """Single-use nonce ledger wire-compatible with Rust `NonceLedger` (`CWNL0002`, `0600`, `O_NOFOLLOW`, `fsync`)."""
+
+    def __init__(self, path: Optional[str] = None):
+        self.path = Path(path) if path else None
+        self._seen: set[bytes] = set()
+        self._fd: Optional[int] = None
+        if self.path is not None:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            flags = os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0)
+            fd = os.open(str(self.path), flags, 0o600)
+            try:
+                st = os.fstat(fd)
+                if not stat.S_ISREG(st.st_mode) or (st.st_mode & 0o077) != 0:
+                    raise CowrieError("ERR_INVALID_CONTRACT", 27)
+                raw = b""
+                while True:
+                    chunk = os.read(fd, 65536)
+                    if not chunk:
+                        break
+                    raw += chunk
+                if not raw:
+                    os.write(fd, _NONCE_LEDGER_MAGIC)
+                    os.fsync(fd)
+                else:
+                    if len(raw) < len(_NONCE_LEDGER_MAGIC) or raw[:8] != _NONCE_LEDGER_MAGIC:
+                        raise CowrieError("ERR_BAD_MAGIC", 2)
+                    body = raw[8:]
+                    if len(body) % _NONCE_RECORD_BYTES != 0:
+                        raise CowrieError("ERR_TRUNCATED", 1)
+                    for off in range(0, len(body), _NONCE_RECORD_BYTES):
+                        self._seen.add(body[off : off + 16])
+                self._fd = fd
+            except Exception:
+                os.close(fd)
+                raise
+
+    def contains(self, nonce_16: bytes) -> bool:
+        return bytes(nonce_16) in self._seen
+
+    def consume(self, nonce_16: bytes, expiry_unix: int) -> None:
+        nb = bytes(nonce_16)
+        if len(nb) != 16 or nb == bytes(16) or nb in self._seen:
+            raise CowrieError("ERR_AUTH_MAC_MISMATCH", 32)
+        if self._fd is not None:
+            rec = nb + struct.pack("<Q", int(expiry_unix))
+            os.write(self._fd, rec)
+            os.fsync(self._fd)
+        self._seen.add(nb)
+
+    def close(self) -> None:
+        if self._fd is not None:
+            try:
+                os.close(self._fd)
+            finally:
+                self._fd = None
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        self.close()
+
+    def __del__(self):
+        self.close()
+
+
+class StatelessChallengeVerifier:
+    """O(1)-memory verifier-issued challenge-nonce V2 verifier (replay impossible by construction)."""
+
+    def __init__(self, verifier_secret_32: Optional[bytes] = None):
+        sec = os.urandom(32) if verifier_secret_32 is None else bytes(verifier_secret_32)
+        if len(sec) != 32:
+            raise ValueError("verifier_secret_32 must be 32 bytes")
+        self._secret = sec
+        self._epoch = 0
+        self._active: Optional[Dict[str, Any]] = None
+
+    def _binding_mac(
+        self, epoch: int, issued_at: int, expiry: int,
+        tool_name: str, args_hash_32: bytes, destination: str, session_id: str,
+    ) -> bytes:
+        tb = tool_name.encode("utf-8")
+        db = destination.encode("utf-8")
+        sb = session_id.encode("utf-8")
+        msg = (
+            _CHALLENGE_V2_DOMAIN
+            + struct.pack("<QQQ", epoch, issued_at, expiry)
+            + args_hash_32
+            + struct.pack("<I", len(tb)) + tb
+            + struct.pack("<I", len(db)) + db
+            + struct.pack("<I", len(sb)) + sb
+        )
+        return _hmac.new(self._secret, msg, hashlib.sha256).digest()
+
+    def issue_challenge(
+        self,
+        tool_name: str,
+        args: Any,
+        destination: str,
+        session_id: str,
+        *,
+        now_unix: Optional[int] = None,
+        ttl_secs: int = 60,
+    ) -> Dict[str, Any]:
+        if not tool_name or not destination or not session_id:
+            raise ValueError("tool_name, destination, and session_id must be non-empty")
+        now = int(time.time()) if now_unix is None else int(now_unix)
+        ttl = max(1, min(int(ttl_secs), DEFAULT_MAX_CAP_TTL_SECS))
+        exp = now + ttl
+        ahash = bytes(args) if isinstance(args, (bytes, bytearray)) and len(args) == 32 else canonical_args_hash(args)
+        self._epoch += 1
+        mac = self._binding_mac(self._epoch, now, exp, tool_name, ahash, destination, session_id)
+        nonce = bytearray(mac[:16])
+        if nonce == bytes(16):
+            nonce[0] = 1
+        chal = {
+            "epoch": self._epoch,
+            "nonce": bytes(nonce),
+            "nonce_hex": bytes(nonce).hex(),
+            "issued_at": now,
+            "expiry": exp,
+            "args_hash": ahash,
+            "args_hash_hex": ahash.hex(),
+            "binding_mac": mac,
+        }
+        self._active = chal
+        return {
+            "epoch": chal["epoch"],
+            "nonce": chal["nonce_hex"],
+            "issued_at": chal["issued_at"],
+            "expiry": chal["expiry"],
+            "args_hash": chal["args_hash_hex"],
+        }
+
+    def verify_and_consume(
+        self,
+        pubkey_32: bytes,
+        token: Dict[str, Any],
+        *,
+        expected_target_cid_34: bytes,
+        expected_action: str,
+        expected_tool_name: str,
+        expected_args: Any,
+        expected_destination: str,
+        expected_session_id: str,
+        now_unix: Optional[int] = None,
+        max_ttl_secs: int = DEFAULT_MAX_CAP_TTL_SECS,
+    ) -> bool:
+        chal = self._active
+        self._active = None  # Burn immediately on verification attempt (O(1) single-use!)
+        self._epoch += 1
+        if chal is None:
+            return False
+        now = int(time.time()) if now_unix is None else int(now_unix)
+        if now > chal["expiry"]:
+            return False
+        try:
+            tok_nonce = bytes.fromhex(str(token.get("nonce", "")))
+        except (ValueError, TypeError):
+            return False
+        if not _hmac.compare_digest(tok_nonce, chal["nonce"]):
+            return False
+        ahash = (
+            bytes(expected_args)
+            if isinstance(expected_args, (bytes, bytearray)) and len(expected_args) == 32
+            else canonical_args_hash(expected_args)
+        )
+        recomputed = self._binding_mac(
+            chal["epoch"], chal["issued_at"], chal["expiry"],
+            expected_tool_name, ahash, expected_destination, expected_session_id,
+        )
+        if not _hmac.compare_digest(recomputed, chal["binding_mac"]):
+            return False
+        return verify_capability_v2(
+            pubkey_32,
+            token,
+            expected_target_cid_34=expected_target_cid_34,
+            expected_action=expected_action,
+            expected_tool_name=expected_tool_name,
+            expected_args=ahash,
+            expected_destination=expected_destination,
+            expected_session_id=expected_session_id,
+            now_unix=now,
+            max_ttl_secs=max_ttl_secs,
+        )
+
+
+_SECRET_PATH_SEGMENTS = frozenset({
+    ".ssh", ".aws", ".kube", ".gnupg", ".config-secrets", ".secrets", ".docker",
+    "shadow", "gshadow", "sudoers", "sudoers.d", ".netrc", ".npmrc", ".pypirc",
+    ".git-credentials", ".pgpass", ".my.cnf", "credentials", "credentials.json",
+    "application_default_credentials.json", "id_rsa", "id_rsa.pub", "id_ed25519",
+    "id_ecdsa", "id_dsa", "authorized_keys", "known_hosts", "master.key",
+    "secrets.yaml", "secrets.yml", "secrets.json", "token.json",
+})
+_SECRET_EXTS = (".pem", ".key", ".p12", ".pfx", ".kdbx")
+
+
+def _path_looks_secret(p: str) -> bool:
+    norm = p.replace("\\", "/").lower()
+    segs = [s for s in norm.split("/") if s]
+    if not segs:
+        return False
+    for seg in segs:
+        if seg in _SECRET_PATH_SEGMENTS or seg == ".env" or seg.startswith(".env.") or seg.endswith(_SECRET_EXTS):
+            return True
+    if "/proc/" in norm and (norm.endswith("/environ") or norm.endswith("/maps") or norm.endswith("/mem")):
+        return True
+    return norm in ("/etc/shadow", "/etc/gshadow", "/etc/master.passwd")
+
+
+def is_secret_path(raw: str, allowlist: Sequence[str] = ()) -> bool:
+    """Return True if `raw` (including resolved symlink target) points to a secret path not in `allowlist`."""
+    if not isinstance(raw, str):
+        return False
+    s = raw.strip().strip("\"'`")
+    if not s:
+        return False
+    if s.startswith("file://"):
+        s = s[7:]
+    elif s.startswith("@"):
+        s = s[1:]
+    expanded = os.path.expanduser(s)
+    candidates = [s, expanded]
+    try:
+        real = os.path.realpath(expanded)
+        candidates.append(real)
+    except OSError:
+        real = expanded
+    if not any(_path_looks_secret(c) for c in candidates):
+        return False
+    resolved = candidates[-1]
+    for a in allowlist:
+        a_str = str(a).strip()
+        if not a_str:
+            continue
+        a_real = os.path.realpath(os.path.expanduser(a_str))
+        if resolved == a_str or resolved == a_real or resolved.startswith(a_real.rstrip("/") + "/"):
+            return False
+    return True
+
+
+def find_secret_path(args: Any, allowlist: Sequence[str] = ()) -> Optional[str]:
+    """Recursively inspect tool arguments for any secret path (direct, URI, symlink, or shell token)."""
+    if isinstance(args, str):
+        if is_secret_path(args, allowlist):
+            return args
+        import re as _re
+        for tok in _re.split(r"[\s;|&<>()]+", args):
+            if not tok:
+                continue
+            cleaned = tok[3:] if tok.startswith("-d@") else (tok[1:] if tok.startswith("@") else tok)
+            cand = cleaned.split("=", 1)[1] if "=" in cleaned else cleaned
+            if is_secret_path(cand, allowlist):
+                return cand
+        return None
+    if isinstance(args, (list, tuple)):
+        for item in args:
+            hit = find_secret_path(item, allowlist)
+            if hit is not None:
+                return hit
+        return None
+    if isinstance(args, dict):
+        for k, v in args.items():
+            if str(k).startswith("_cowrie_"):
+                continue
+            hit = find_secret_path(v, allowlist)
+            if hit is not None:
+                return hit
+        return None
+    return None
+
+
+def canonicalize_a2_split(frame: bytes, *, max_chars: int = 1800) -> Dict[str, Any]:
+    """A2-Split canonicalization over a verified COWR frame preserving authority and sticky `0x80` taint.
+
+    Even for payloads `< 16 KB` or `< 2 KB`, taint metadata (`authority`, `tainted`, `cid_hex`) and
+    Mealy fencing are irrevocably preserved across both the canonical static prefix and dynamic slice.
+    """
+    ver = verify_frame(frame)
+    auth = ver["authority"]
+    tainted = is_tainted(auth)
+    cid_hex = ver["cid"].hex()
+    handle = alpha_handle(ver["cid"])
+    static_r2 = project_lens(frame, "r2") if tainted else project_r2_compact(frame)
+    dynamic_atlas = project_virtual_atlas(frame, max_chars=max_chars)
+    split_frame = encode_json(
+        {
+            "kind": "cowrie_a2_split_v1",
+            "source_cid": cid_hex,
+            "handle": handle,
+            "static_prefix": static_r2,
+            "dynamic_atlas": dynamic_atlas,
+        },
+        authority=propagate_authority(AUTH_MODEL_SYNTH, [auth]),
+        epistemic=EPI_DERIVED,
+    )
+    split_ver = verify_frame(split_frame)
+    return {
+        "frame": split_frame,
+        "cid_hex": split_ver["cid"].hex(),
+        "source_cid_hex": cid_hex,
+        "handle": handle,
+        "authority": split_ver["authority"],
+        "tainted": is_tainted(split_ver["authority"]),
+        "static_prefix": static_r2,
+        "dynamic_atlas": dynamic_atlas,
+        "_meta": {
+            "cowrie": {
+                "cid": split_ver["cid"].hex(),
+                "source_cid": cid_hex,
+                "handle": handle,
+                "authority": split_ver["authority"],
+                "tainted": is_tainted(split_ver["authority"]),
+            }
+        },
+    }
+
+
+def encode_s3_capsule(
+    facts: Any,
+    *,
+    source_frames: Sequence[bytes] = (),
+    authority: int = AUTH_MODEL_SYNTH,
+    epistemic: int = EPI_DERIVED,
+    source_model: str = "",
+) -> bytes:
+    """Encode an S3 semantic capsule as a canonical COWR frame with sticky causal taint inheritance.
+
+    If ANY source frame is untrusted (`0x04`) or tainted (`0x80`), the emitted S3 capsule irrevocably
+    inherits `BIT_TAINTED (0x80)` regardless of payload size (`<16 KB`) or requested `authority`.
+    """
+    parent_auths: List[int] = []
+    source_cids: List[str] = []
+    for sf in source_frames:
+        sver = verify_frame(sf)
+        parent_auths.append(sver["authority"])
+        source_cids.append(sver["cid"].hex())
+    eff_auth = propagate_authority(int(authority), parent_auths)
+    envelope = {
+        "kind": "cowrie_s3_capsule_v1",
+        "source_model": str(source_model),
+        "source_cids": source_cids,
+        "facts": facts,
+    }
+    return encode_json(envelope, authority=eff_auth, epistemic=epistemic)
+
+
+def decode_s3_capsule(capsule_frame: bytes) -> Dict[str, Any]:
+    """Strictly verify and decode an S3 capsule COWR frame while preserving authority and `0x80` taint."""
+    ver = verify_frame(capsule_frame)
+    auth = ver["authority"]
+    tainted = is_tainted(auth)
+    data = json.loads(decode_to_json(capsule_frame))
+    if not isinstance(data, dict) or data.get("kind") != "cowrie_s3_capsule_v1":
+        raise CowrieError("ERR_INVALID_CONTRACT", 27)
+    cid_hex = ver["cid"].hex()
+    handle = alpha_handle(ver["cid"])
+    rendered = project_lens(capsule_frame, "r2") if tainted else project_r2_compact(capsule_frame)
+    return {
+        "cid_hex": cid_hex,
+        "handle": handle,
+        "authority": auth,
+        "tainted": tainted,
+        "source_model": data.get("source_model", ""),
+        "source_cids": data.get("source_cids", []),
+        "facts": data.get("facts"),
+        "rendered": rendered,
+        "_meta": {
+            "cowrie": {
+                "cid": cid_hex,
+                "handle": handle,
+                "authority": auth,
+                "tainted": tainted,
+            }
+        },
+    }
+
+
+from . import profiles  # noqa: E402
+from .profiles import (  # noqa: E402
+    CowrieProfile,
+    PROFILE_C,
+    PROFILE_E,
+    apply_profile_env,
+    check_statepage_admission,
+    get_profile,
+)
