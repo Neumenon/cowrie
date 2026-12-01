@@ -10,11 +10,12 @@
 
 <p align="center">
   <a href="https://omenworks.dev/"><strong>omenworks.dev</strong></a> &nbsp;&middot;&nbsp;
+  <a href="https://github.com/Neumenon/cowrie/releases/tag/v1.3.0">Release v1.3.0</a> &nbsp;&middot;&nbsp;
   <a href="https://omenworks.dev/benchmarks">Benchmarks &amp; Receipts</a> &nbsp;&middot;&nbsp;
-  <a href="https://omenworks.dev/estimator">Token Estimator</a> &nbsp;&middot;&nbsp;
   <a href="SPEC.md">Wire Spec</a> &nbsp;&middot;&nbsp;
   <a href="docs/PROFILES.md">Profiles (E/C)</a> &nbsp;&middot;&nbsp;
   <a href="docs/SECURITY.md">Security Model</a> &nbsp;&middot;&nbsp;
+  <a href="docs/AUTONOMY-LEASES.md">Autonomy Leases</a> &nbsp;&middot;&nbsp;
   <a href="RETRACTION.md">Claim Corrections</a>
 </p>
 
@@ -22,9 +23,9 @@
 
 # Cowrie (`v1.3.0`)
 
-**16 KB-aligned content-addressed binary container, verified KV StatePages (vLLM V4 / `llama.cpp`), `S3` semantic capsules, Capability V2 provenance runtime, and offline `cowrie verify-bundle` auditor — one zero-dependency Rust/WASM core split cleanly into Edge (`Profile E`) and Cloud (`Profile C`).**
+**16 KB-aligned content-addressed binary container, verified KV StatePages (vLLM V4 / `llama.cpp`), `S3` semantic capsules, Capability V2 provenance runtime, Autonomy Leases (`COWRIE_LEASE_V1`), and offline `cowrie verify-bundle` auditor — one zero-dependency Rust/WASM core split cleanly into Edge (`Profile E`) and Cloud (`Profile C`).**
 
-> **Package & publish note:** **`cowrie-ai==1.3.0` is published on PyPI** (Apache-2.0), install with `pip install cowrie-ai`. The npm `cowrie-ai` package and crates.io `cowrie-core`/`cowrie-cli` are **not yet published** — build from source for those. Do **not** install bare `cowrie` (unrelated SSH/Telnet honeypot) or the retired legacy packages `cowrie-py`, `cowrie-codec`, or `cowrie-rs` (`Neumenon/cowrie-legacy` codec).
+> **Package & publish note:** **`cowrie-ai==1.3.0` is published on PyPI** (Apache-2.0, sdist + `manylinux_2_39` wheel) and on [GitHub Releases (`v1.3.0`)](https://github.com/Neumenon/cowrie/releases/tag/v1.3.0): install with `pip install cowrie-ai==1.3.0`. The npm `cowrie-ai` package and crates.io `cowrie-core`/`cowrie-cli` are **not published** — build from source for those. Do **not** install bare `cowrie` (unrelated SSH/Telnet honeypot) or retired legacy packages (`Neumenon/cowrie-legacy` codec).
 
 ---
 
@@ -34,9 +35,9 @@ Cowrie `v1.3.0` keeps **one shared canonical core** (`libcowrie_core`, `cowrie` 
 
 ### Shared Core (Always On, Apache-2.0, 100% Offline-Verifiable)
 - **Canonical `COWR` Wire & Dual-Tree `CWRF` Shards (`canonical.rs`, `shard.rs`):** Bijective, key-order-invariant binary frames (`169.8 ns` zero-alloc C verify on 184 B frame, Ryzen 7 7700X, [`receipt_v1_1_hardening.json`](receipts/receipt_v1_1_hardening.json)), 34-byte SHA-256 multihash CIDs, and 16 KB-aligned RFC 6962 Merkle shards.
-- **Canonical Prefix Splitting (`A2-Split`):** Lifts KV prefix-cache hit rate from **`0.2% → 85.0%`** (`98.2%–100%` across 5 models with volatile trailer split), **`7.0–12.4×`** faster prefill, **`−27.6%`** prompt tokens, **`0 B`** KV written ([`receipt_exp_a3_canonical_prefix.json`](receipts/receipt_exp_a3_canonical_prefix.json)).
-- **Fail-Closed Verified StatePages (`CWSP`):** `verify_hash=True` always on; empty `expected_doc_cid`, empty `expected_runtime_id`, empty `expected_model_sha`, and `verify_hash=False` are rejected unconditionally at the C-ABI boundary (`ERR_INVALID_CONTRACT`).
-- **Sticky Provenance, Capability Tokens V2 (`COWRIE_CAP_V2\0`) & Offline Evidence (`verify-bundle`):** Out-of-band `0x80` taint surviving payloads under 16 KB, `B2-b` slices, `A2-Split`, and `S3` capsules; single-use Ed25519 capabilities bound to `(cid, action, tool, canonical_args_hash, destination, session_id, issued_at, short expiry <= 300s, nonce)` with durable `CWNL0002` nonce ledgers & `StatelessChallengeVerifier`; secret-path blocking (including symlinks); pinned MCP `tools/list` rug-pull detection (`-32025`); and **100% offline `cowrie verify-bundle`** verification of `.cwwal` chains, root-signed `TrustBundle` key lifecycles, and V2 signatures.
+- **Canonical Prefix Splitting (`A2-Split`):** **`98.2%–100%`** KV hit rate across 5 models (`llama.cpp` + `vLLM 0.34.0`), **`0 B`** KV written, **`0`** extra turns ([`receipt_exp_b2_a2_multi_engine.json`](receipts/receipt_exp_b2_a2_multi_engine.json); baseline `0.2% → 85.0%` lift, `7.0–12.4×` faster prefill, `−27.6%` prompt tokens in [`receipt_exp_a3_canonical_prefix.json`](receipts/receipt_exp_a3_canonical_prefix.json)).
+- **Fail-Closed Verified StatePages (`CWSP`):** `verify_hash=True` always on; empty `expected_doc_cid`, empty `expected_runtime_id`, empty `expected_model_sha`, and `verify_hash=False` are rejected unconditionally at the C-ABI boundary (`ERR_INVALID_CONTRACT`). Cloud 32K (`Profile C`, Blackwell `vLLM 0.34.0` V4): 70B dense **`5.91×`** E2E (`64/64`), `GLM-4.5-Air` **`3.30×`**, `Mixtral` **`3.15×`** (`64/64`), `Qwen3.5-35B-A3B` **`1.30×`** at 32K and **fail-closed** (`MambaSpec`). Edge 32K–250K (`Profile E`, RTX 3090 `llama.cpp`): **`12.1× → 59.0×`** cold E2E-64, **`73×`** warm (`100%` parity).
+- **Sticky Provenance, Capability Tokens V2 (`COWRIE_CAP_V2\0`), Autonomy Leases (`COWRIE_LEASE_V1`) & Offline Evidence (`verify-bundle`):** Out-of-band `0x80` taint surviving payloads under 16 KB, `B2-b` slices, `A2-Split`, and `S3` capsules; single-use Ed25519 capabilities bound to `(cid, action, tool, canonical_args_hash, destination, session_id, issued_at, short expiry <= 300s, nonce)` with durable `CWNL0002` nonce ledgers & `StatelessChallengeVerifier`; tiered autonomy leases (T0/T1/T2, single-use or long lease, budgets, checkpoint digest, content-addressed rollback); secret-path blocking (including symlinks); pinned MCP `tools/list` rug-pull detection (`-32025`); and **100% offline `cowrie verify-bundle`** verification of `.cwwal` chains, root-signed `TrustBundle` key lifecycles, and V2 signatures.
 - **Honest security scope:** Cowrie enforces **integrity, provenance, audit, and capability binding** — it is **not** a prompt-injection firewall, host-boundary replacement, or OS sandbox. Read [`docs/SECURITY.md`](docs/SECURITY.md) and [`RETRACTION.md`](RETRACTION.md).
 
 ### Two Deployment Profiles ([`docs/PROFILES.md`](docs/PROFILES.md))
@@ -83,15 +84,16 @@ A three-reviewer Carbon swarm audited `v1.3.0` line by line against the source, 
 
 ## Documentation, Formal Proofs & Receipts
 
-- **Quickstart:** [`docs/QUICKSTART.md`](docs/QUICKSTART.md) — install `cowrie-ai`, CLI, Python `COWR`/`S3`/Capability V2, vLLM plugin check
+- **Quickstart:** [`docs/QUICKSTART.md`](docs/QUICKSTART.md) — install `cowrie-ai==1.3.0`, CLI, Python `COWR`/`S3`/Capability V2, vLLM plugin check
 - **Profiles (Edge vs Cloud):** [`docs/PROFILES.md`](docs/PROFILES.md) — exact `Profile E` & `Profile C` presets, env vars, and admission gates
 - **Security Model (Honest):** [`docs/SECURITY.md`](docs/SECURITY.md) — exact guarantees, non-guarantees, and adversarial suite receipts
+- **Autonomy Leases (`COWRIE_LEASE_V1`):** [`docs/AUTONOMY-LEASES.md`](docs/AUTONOMY-LEASES.md) — T0/T1/T2 risk tiers, single-use & long leases, budgets, checkpoint digest, rollback
 - **Retractions & Claim Discipline:** [`RETRACTION.md`](RETRACTION.md) — public falsification log and defensible replacements
-- **Security Summary Receipt:** [`receipts/receipt_security_v1_3_summary.json`](receipts/receipt_security_v1_3_summary.json) (`12/12` attack classes, `205/205` attacks refused)
+- **Security Summary Receipt:** [`receipts/receipt_security_v1_3_summary.json`](receipts/receipt_security_v1_3_summary.json) (`12/12` attack classes, `205/205` attacks refused; Carbon audit `9/9` regressions; Rust `31/31`)
 - **Full Empirical Run Index (73 Runs):** [`receipts/RUN-INDEX.md`](receipts/RUN-INDEX.md) — RTX 3090 `32K–250K`, Blackwell `32K/64K` Big/MoE, `S3` capsules, and security receipts
-- **Formal & Differential Verification:** [`formal/README.md`](formal/README.md) (**37 Bend laws + 40 Lean 4 theorems**, 60 mutants rejected, 18 bugs `F1`–`F18` fixed) · [`harness/PHASE2.md`](harness/PHASE2.md) (**753-case 4-oracle differential harness** + 4 `cargo-fuzz` targets) · [`harness/FINDINGS.md`](harness/FINDINGS.md)
+- **Formal & Differential Verification:** [`docs/laws-plain-english.md`](docs/laws-plain-english.md) · [`formal/README.md`](formal/README.md) (**40 Lean 4 theorems**, 60 mutants rejected, 18 bugs `F1`–`F18` fixed) · [`harness/PHASE2.md`](harness/PHASE2.md) (**753-case differential harness** + 4 `cargo-fuzz` targets) · [`harness/FINDINGS.md`](harness/FINDINGS.md)
 - **Long-Form Report & Executive Summary:** [`reports/COWRIE-BOOK.md`](reports/COWRIE-BOOK.md) · [`reports/FINAL-SUMMARY.md`](reports/FINAL-SUMMARY.md) · [`CHANGELOG.md`](CHANGELOG.md)
-- **Citation:** [`CITATION.cff`](CITATION.cff)
+- **Citation & Release:** [`CITATION.cff`](CITATION.cff) · [GitHub Release `v1.3.0`](https://github.com/Neumenon/cowrie/releases/tag/v1.3.0)
 
 ---
 
@@ -103,17 +105,21 @@ cowrie --help
 python3 -c "import cowrie; print(cowrie.__version__)"
 ```
 
+Release sdist and `manylinux_2_39` wheel assets are published on [PyPI (`cowrie-ai==1.3.0`)](https://pypi.org/project/cowrie-ai/1.3.0/) and [GitHub Releases (`v1.3.0`)](https://github.com/Neumenon/cowrie/releases/tag/v1.3.0). npm `cowrie-ai` and crates.io `cowrie-core`/`cowrie-cli` are not published; build those targets from source below.
+
 ### Build From Source & Run All Test Suites
 Builds default to `/tmp/cowrie-cargo-target` so the source tree stays clean:
 
 ```bash
-make test                                       # Rust core release unit tests (21/21)
+make test                                       # Rust core release unit tests (31/31)
 make conformance                                # C-ABI + 150 golden/fuzz vectors + independent Python oracle
 make wasm                                       # Zero-import cowrie_core.wasm + V8 conformance
-make abi-check && make adversarial              # 753-case 4-oracle differential harness (rust, py, wasm, bend)
+make abi-check && make adversarial              # 753-case differential harness
 make connectors                                 # LangGraph, PydanticAI, OpenAI Agents, ComfyUI, Diffusers, LanceDB, Cloudflare Workers
 python3 tests/test_vllm_kv_connector_unit.py    # vLLM V1/V4 connector + Profile E/C admission gates
 python3 tests/test_security_v1_3_adversarial.py # Stateful multi-turn cross-restart security fuzz suite (12/12 classes, 205/205 attacks)
+python3 tests/test_carbon_audit_regressions.py  # Carbon audit regression suite (9/9)
+python3 tests/test_autonomy_leases.py           # Tiered Autonomy Leases (T0/T1/T2, budgets, snapshots, digest, rollback)
 python3 tests/test_evidence_bundle.py           # Offline cowrie verify-bundle + TrustBundle + CAP_V2 + .cwwal replay
 ```
 

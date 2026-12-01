@@ -32,24 +32,24 @@
 
   <!-- Wordmark & Tagline (safely fits before x=632) -->
   <text x="164" y="84" fill="#f5f4ef" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="38" font-weight="300" letter-spacing="0.06em">COWRIE</text>
-  <rect x="348" y="58" width="144" height="24" rx="3" fill="#1b2623" stroke="#34b396" stroke-opacity="0.45"/>
-  <text x="420" y="74" text-anchor="middle" fill="#34b396" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11.5" font-weight="500" letter-spacing="0.05em">v1.2 · APACHE-2.0</text>
+  <rect x="348" y="58" width="154" height="24" rx="3" fill="#1b2623" stroke="#34b396" stroke-opacity="0.45"/>
+  <text x="425" y="74" text-anchor="middle" fill="#34b396" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11.5" font-weight="500" letter-spacing="0.05em">v1.3.0 · APACHE-2.0</text>
 
   <text x="164" y="114" fill="#d4d3cc" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="14.5" font-weight="400">Binary infrastructure for live AI — canonical wire &amp; 16 KB StatePages.</text>
-  <text x="164" y="140" fill="#8b9491" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" letter-spacing="0.05em">OMENWORKS · 0 EXTERNAL CRATES · RUST / C / PYTHON / 80 KiB WASM</text>
+  <text x="164" y="140" fill="#8b9491" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" letter-spacing="0.05em">OMENWORKS · 0 EXTERNAL CRATES · RUST / C / PYTHON / 116 KiB WASM</text>
 
   <!-- Measured Readout Column -->
   <g font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12">
-    <text x="680" y="58" fill="#34b396" font-weight="600">−89.1%</text>
-    <text x="752" y="58" fill="#c9c8c1">agent tokens (16/16)</text>
+    <text x="676" y="58" fill="#34b396" font-weight="600">98–100%</text>
+    <text x="748" y="58" fill="#c9c8c1">A2-Split KV hit (5 models)</text>
 
-    <text x="680" y="88" fill="#34b396" font-weight="600">124.5×</text>
-    <text x="752" y="88" fill="#c9c8c1">SHA-NI state resume</text>
+    <text x="676" y="88" fill="#34b396" font-weight="600">5.91×</text>
+    <text x="748" y="88" fill="#c9c8c1">70B 32K StatePage E2E</text>
 
-    <text x="680" y="118" fill="#34b396" font-weight="600">13.15 µs</text>
-    <text x="752" y="118" fill="#c9c8c1">wire taint gate</text>
+    <text x="676" y="118" fill="#34b396" font-weight="600">205/205</text>
+    <text x="748" y="118" fill="#c9c8c1">security attacks refused</text>
 
-    <text x="680" y="148" fill="#34b396" font-weight="600">26 / 26</text>
-    <text x="752" y="148" fill="#c9c8c1">Bend 2.0.35 proofs</text>
+    <text x="676" y="148" fill="#34b396" font-weight="600">40 / 40</text>
+    <text x="748" y="148" fill="#c9c8c1">Lean 4 proofs (60 mutants)</text>
   </g>
 </svg>

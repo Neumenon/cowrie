@@ -6,12 +6,13 @@ Install Cowrie (`cowrie-ai`) and verify the bundled native Rust core (`libcowrie
 
 ## 1. Install
 
+**`cowrie-ai==1.3.0` is published on PyPI** (Apache-2.0, sdist + `manylinux_2_39` wheel) and on [GitHub Releases (`v1.3.0`)](https://github.com/Neumenon/cowrie/releases/tag/v1.3.0):
+
 ```bash
-# Target PyPI package (pending v1.3.0 publish; until live, build from source via `make wheel` or install a release wheel):
-pip install cowrie-ai
-# Or from a built release wheel:
-pip install dist/cowrie_ai-1.3.0-*.whl
+pip install cowrie-ai==1.3.0
 ```
+
+> **Registry note:** npm `cowrie-ai` and crates.io `cowrie-core`/`cowrie-cli` are **not published** — build those targets from source (`make wasm` / `cargo build --release`). Do not install bare `cowrie` (unrelated SSH/Telnet honeypot) or retired legacy codec packages (`Neumenon/cowrie-legacy`).
 
 Verify installation:
 ```bash
@@ -126,4 +127,17 @@ cowrie mcp-proxy \
   -- npx -y @modelcontextprotocol/server-filesystem .
 ```
 
-See [`docs/SECURITY.md`](SECURITY.md) for exact guarantees and non-guarantees, and [`docs/PROFILES.md`](PROFILES.md) for Edge (`Profile E`) vs Cloud (`Profile C`) vLLM configuration.
+---
+
+## 6. Autonomy Leases (`COWRIE_LEASE_V1`) & Offline Audit
+
+For bounded multi-step autonomy without per-call approval modals, issue a tiered **T0/T1/T2** lease (single-use or long lease with durable budgets, checkpoint digest, and content-addressed rollback):
+
+```bash
+cowrie lease issue --help
+cowrie lease digest --help
+cowrie lease rollback --help
+cowrie verify-bundle --help
+```
+
+See [`docs/AUTONOMY-LEASES.md`](AUTONOMY-LEASES.md) for worked T1/T2 lease examples, [`docs/SECURITY.md`](SECURITY.md) for exact guarantees and non-guarantees, and [`docs/PROFILES.md`](PROFILES.md) for Edge (`Profile E`) vs Cloud (`Profile C`) vLLM configuration.

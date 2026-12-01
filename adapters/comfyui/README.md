@@ -1,14 +1,15 @@
-# Cowrie Custom Nodes for ComfyUI
+# Cowrie Custom Nodes for ComfyUI (`v1.3.0`)
 
 ComfyUI custom nodes bringing canonical `CWSP` conditioning caching, `R0–R2-Compact` prompt lenses, and `0x80` + `Ed25519` Capability V2 (`COWRIE_CAP_V2`) workflow gating into ComfyUI graphs.
 
 ## Install
 
 ```bash
-# Once cowrie-ai==1.3.0 is published to PyPI (or install from local wheel via `make wheel`):
-pip install cowrie-ai
+pip install cowrie-ai==1.3.0
 ln -s "$(pwd)/adapters/comfyui" /path/to/ComfyUI/custom_nodes/cowrie-comfyui
 ```
+
+Published on PyPI (`cowrie-ai==1.3.0`) and [GitHub Releases (`v1.3.0`)](https://github.com/Neumenon/cowrie/releases/tag/v1.3.0).
 
 ## Nodes Included
 

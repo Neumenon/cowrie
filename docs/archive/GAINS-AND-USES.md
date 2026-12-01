@@ -1,4 +1,4 @@
-> **Superseded v1.2.0 Guide:** This document reflects the pre-reframe `v1.2.0` surface (including retired `COWRIE_DECLASSIFY_V1`, non-default `CWIV`/`CWZM`, toy 12L `vLLM 0.15.0` proofs, and `26/26` Bend counts). For current `v1.3.0` installation, profiles, security guarantees, and retracted claims, see [`README.md`](../README.md), [`QUICKSTART.md`](QUICKSTART.md), [`PROFILES.md`](PROFILES.md), [`SECURITY.md`](SECURITY.md), and [`RETRACTION.md`](../RETRACTION.md).
+> **Historical v1.2 — not current guidance.** This document reflects the pre-reframe `v1.2.0` surface (retired in `v1.3.0`). For current `v1.3.0` installation, profiles, security guarantees, autonomy leases, and claim corrections, see [`README.md`](../../README.md), [`QUICKSTART.md`](../QUICKSTART.md), [`PROFILES.md`](../PROFILES.md), [`SECURITY.md`](../SECURITY.md), [`AUTONOMY-LEASES.md`](../AUTONOMY-LEASES.md), and [`RETRACTION.md`](../../RETRACTION.md).
 
 # Cowrie Engineering Guide (`v1.2.0` — Historical Snapshot)
 

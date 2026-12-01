@@ -1,6 +1,14 @@
-# Cowrie + Hugging Face Diffusers (`CowrieDiffusersCache`)
+# Cowrie + Hugging Face Diffusers (`CowrieDiffusersCache`, `v1.3.0`)
 
 Cache expensive text-encoder passes (`UMT5-XXL`, `T5-XXL`, `Qwen3`, `CLIP`) across restarts, seed iterations, and CFG sweeps in 16 KB-aligned, `0600` HMAC/SHA-NI-verified `.state.cowrie` (`CWSP`) shards keyed by canonical `COWR` CIDs (immune to prompt-dict key ordering).
+
+## Install
+
+```bash
+pip install cowrie-ai==1.3.0
+```
+
+Release assets: [GitHub Release `v1.3.0`](https://github.com/Neumenon/cowrie/releases/tag/v1.3.0).
 
 ## 3-Line Integration
 

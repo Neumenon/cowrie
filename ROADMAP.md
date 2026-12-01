@@ -1,10 +1,10 @@
 # Cowrie (`v1.3.0`) Ecosystem Connectors Ledger & Product Roadmap
 
-**Repo:** `Neumenon/cowrie` (`v1.3.0`) · **Packages:** `cowrie-ai` (PyPI & npm, Apache-2.0 Core) · **Last Updated:** 2026-11-30  
-**Core Architecture ([`reports/FINAL-SUMMARY.md`](reports/FINAL-SUMMARY.md)):** One zero-dependency canonical core (`COWR`/`CWRF`, `A2-Split`, `S3` semantic capsules, Capability V2 `COWRIE_CAP_V2\0`, durable `CWNL0002` / `StatelessChallengeVerifier`, `.cwwal`, offline `cowrie verify-bundle`) split into two explicit deployment profiles:
-- **Profile E (`edge` — Local Workstation):** `durable=True`, `StatePage >= 4K` (`32K–250K` RTX 3090 `llama.cpp`: `76.7× → 175.6×` TTFT, `12.09× → 58.98×` cold E2E-64, `100%` parity), `B2-b` ON (`16 KB`, grammar-gated local loops), durable `CWNL0002`.
-- **Profile C (`cloud` — Single-Node Serving):** `durable=False` (`/dev/shm` or dedicated local NVMe), `StatePage` **hard-gated OFF `< 32K` (`< 64K` dense 8B) and OFF on `overlayfs`**, fail-closed on vLLM `MambaSpec` hybrids, `B2-b` **OFF** on cached cloud APIs, `StatelessChallengeVerifier`.
-- **Honest Security & Claim Discipline ([`docs/SECURITY.md`](docs/SECURITY.md), [`RETRACTION.md`](RETRACTION.md)):** Never claim "prompt-injection firewall", old `16/16 vs 11/16`, or `"0 hijacks"`. Cowrie is a **verified container, provenance ledger, and capability-gated proxy boundary** (`12/12` attack classes, `205/205` attacks refused in [`receipt_security_v1_3_summary.json`](receipts/receipt_security_v1_3_summary.json)).
+**Repo:** `Neumenon/cowrie` (`v1.3.0`) · **Packages:** `cowrie-ai==1.3.0` published on PyPI (sdist + `manylinux_2_39` wheel) and [GitHub Release `v1.3.0`](https://github.com/Neumenon/cowrie/releases/tag/v1.3.0) (Apache-2.0 Core); npm `cowrie-ai` and crates.io `cowrie-core`/`cowrie-cli` **not published** · **Last Updated:** 2026-11-30  
+**Core Architecture ([`reports/FINAL-SUMMARY.md`](reports/FINAL-SUMMARY.md)):** One zero-dependency canonical core (`COWR`/`CWRF`, `A2-Split`, `S3` semantic capsules, Capability V2 `COWRIE_CAP_V2\0`, Autonomy Leases `COWRIE_LEASE_V1`, durable `CWNL0002` / `StatelessChallengeVerifier`, `.cwwal`, offline `cowrie verify-bundle`) split into two explicit deployment profiles:
+- **Profile E (`edge` — Local Workstation):** `durable=True`, `StatePage >= 4K` (`32K–250K` RTX 3090 `llama.cpp`: `76.7× → 175.6×` TTFT, `12.1× → 59.0×` cold E2E-64, `73×` warm, `100%` parity), `B2-b` ON (`16 KB`, grammar-gated local loops), durable `CWNL0002`.
+- **Profile C (`cloud` — Single-Node Serving):** `durable=False` (`/dev/shm` or dedicated local NVMe), `StatePage` **hard-gated OFF `< 32K` (`< 64K` dense 8B) and OFF on `overlayfs`**, fail-closed on vLLM `MambaSpec` hybrids (`Qwen3.5-35B-A3B` `1.30×` at 32K, `0/64`), `B2-b` **OFF** on cached cloud APIs, `StatelessChallengeVerifier`.
+- **Honest Security & Claim Discipline ([`docs/SECURITY.md`](docs/SECURITY.md), [`docs/AUTONOMY-LEASES.md`](docs/AUTONOMY-LEASES.md), [`RETRACTION.md`](RETRACTION.md)):** Never claim Cowrie is a prompt-injection firewall or cite retired v1.2 benchmark headlines. Cowrie is a **verified container, provenance ledger, autonomy-lease runtime, and capability-gated proxy boundary** (`12/12` attack classes, `205/205` attacks refused in [`receipt_security_v1_3_summary.json`](receipts/receipt_security_v1_3_summary.json); Carbon audit `9/9` regressions; Rust `31/31`).
 - **Commercial Layer ([`reports/MARKET-BRIEF.md`](reports/MARKET-BRIEF.md), [`reports/CONTROL-PLANE.md`](reports/CONTROL-PLANE.md)):** Apache-2.0 Core stays free and 100% offline-verifiable (`cowrie verify-bundle`); commercial monetization lives in the closed-source **Control Plane** (KMS/HSM `COWRIE_CAP_V2` issuance, YAML PDP, Slack/Web HITL Inbox with `-32026 APPROVAL_PENDING`, CRL `revocation_epoch`, WORM `.cwwal` + `EvidenceBundle` vault).
 
 ---
@@ -13,11 +13,11 @@
 
 | # | Connector / Surface | Profile / Scope | Entrypoint / Source | Verification Evidence | Status |
 |---:|---|---|---|---|---|
-| 1 | **Python Wheel + Native CLI** | Core (`E` + `C`) | `pip install cowrie-ai` → `cowrie` ([`pyproject.toml`](pyproject.toml), [`setup.py`](setup.py)) | Self-contained `py3-none-<plat>` wheel bundling `libcowrie_core`, `cowrie` CLI (incl. `verify-bundle`), `cowrie.profiles`, `cowrie.evidence`, `cowrie.integrations.*`, `cowrie_vllm_adapters` | **Built & Verified (`1.3.0`)** (ready for PyPI publish) |
-| 2 | **`npx` CLI & WASM SDK** | Core (`E` + `C`) | `npx -y cowrie-ai mcp-proxy` ([`wasm/package.json`](wasm/package.json), [`wasm/mcp-mediator.mjs`](wasm/mcp-mediator.mjs)) | Zero-import `cowrie_core.wasm`, Capability V2 + `StatelessChallengeVerifier`, `--mode observe\|enforce`, `706/706` differential harness agreement | **Built & Verified (`1.3.0`)** (ready for npm publish) |
-| 3 | **MCP Proxy (Claude Code / Cursor)** | Core (`E` + `C`) | `cowrie mcp-proxy`, `cowrie mcp-config` ([`crates/cowrie-cli/src/main.rs`](crates/cowrie-cli/src/main.rs)) | Security V2 (`205/205` attacks refused), sub-16KB taint survival, secret-path symlink blocking, pinned `tools/list` rug-pull check (`-32025`), `.cwwal` audit; `B2-b` gated to Profile E | **Built & Verified (`1.3.0`)** |
+| 1 | **Python Wheel + Native CLI** | Core (`E` + `C`) | `pip install cowrie-ai==1.3.0` → `cowrie` ([`pyproject.toml`](pyproject.toml), [`setup.py`](setup.py)) | Self-contained `manylinux_2_39` wheel + sdist bundling `libcowrie_core`, `cowrie` CLI (incl. `verify-bundle` & `lease`), `cowrie.profiles`, `cowrie.evidence`, `cowrie.integrations.*`, `cowrie_vllm_adapters` | **Published (`1.3.0`)** on PyPI & [GitHub Release `v1.3.0`](https://github.com/Neumenon/cowrie/releases/tag/v1.3.0) |
+| 2 | **Node / WASM SDK** | Core (`E` + `C`) | Build from source ([`wasm/`](wasm/), [`wasm/mcp-mediator.mjs`](wasm/mcp-mediator.mjs)) — npm `cowrie-ai` **not published** | Zero-import `cowrie_core.wasm`, Capability V2 + `StatelessChallengeVerifier`, `--mode observe\|enforce`, `706/706` differential harness agreement | **Built & Verified (`1.3.0`)** (npm not published) |
+| 3 | **MCP Proxy & Autonomy Leases** | Core (`E` + `C`) | `cowrie mcp-proxy`, `cowrie mcp-config`, `cowrie lease` ([`crates/cowrie-cli/src/main.rs`](crates/cowrie-cli/src/main.rs), [`docs/AUTONOMY-LEASES.md`](docs/AUTONOMY-LEASES.md)) | Security V2 (`205/205` attacks refused), Carbon audit `9/9`, Rust `31/31`, T0/T1/T2 leases + rollback, sub-16KB taint survival, secret-path symlink blocking, pinned `tools/list` rug-pull check (`-32025`), `.cwwal` audit; `B2-b` gated to Profile E | **Built & Verified (`1.3.0`)** |
 | 4 | **Offline Evidence Verifier** | Core (Offline Audit) | `cowrie verify-bundle <bundle.cwrf> --root-key <pub>` ([`crates/cowrie-core/src/evidence.rs`](crates/cowrie-core/src/evidence.rs), [`python/cowrie/evidence.py`](python/cowrie/evidence.py)) | `tests/test_evidence_bundle.py` (`7/7`: `CWRF` Merkle root, root-signed `TrustBundle` rotation/revocation, `.cwwal` chain + rollback anchor, `COWRIE_CAP_V2` + `args_hash`) | **Built & Verified (`1.3.0`)** |
-| 5 | **vLLM V1/V4 (`CowrieKVConnectorV1`)** | `Profile C` (`≥32K`, non-`overlayfs`, pure-attn) | [`adapters/vllm/cowrie_kv_connector.py`](adapters/vllm/cowrie_kv_connector.py), [`_plugin.py`](adapters/vllm/_plugin.py) | Blackwell 95 GiB (`vLLM 0.34.0` V4): `Llama-3.3-70B-AWQ` `32K` TTFT `15.37×` / E2E64 `5.91×` (`64/64`), `Mixtral-46.7B` `7.01×`/`3.15×`, `Llama-3.1-8B-FP8` `64K` `2.79×`; fail-closed on `MambaSpec` hybrids (`tests/test_vllm_kv_connector_unit.py`) | **Built & Verified (`1.3.0`)** (draft PR kit staged; `TP>=2` blocked on 2-GPU quota) |
+| 5 | **vLLM V1/V4 (`CowrieKVConnectorV1`)** | `Profile C` (`≥32K`, non-`overlayfs`, pure-attn) | [`adapters/vllm/cowrie_kv_connector.py`](adapters/vllm/cowrie_kv_connector.py), [`_plugin.py`](adapters/vllm/_plugin.py) | Blackwell 95 GiB (`vLLM 0.34.0` V4): `Llama-3.3-70B-AWQ` `32K` TTFT `15.37×` / E2E64 `5.91×` (`64/64`), `GLM-4.5-Air` `3.30×`, `Mixtral-46.7B` `7.01×`/`3.15×` (`64/64`), `Llama-3.1-8B-FP8` `64K` `2.79×`; `Qwen3.5-35B-A3B` `1.30×` at 32K and fail-closed (`MambaSpec`) (`tests/test_vllm_kv_connector_unit.py`) | **Built & Verified (`1.3.0`)** (draft PR kit staged; `TP>=2` blocked on 2-GPU quota) |
 | 6 | **`llama.cpp` StatePages** | `Profile E` (`durable=True`, `>= 4K`) | `#include "cowrie_llama_statepage.hpp"` ([`adapters/llama-statepage/`](adapters/llama-statepage/)) | Live RTX 3090 `Qwen3.5-9B` (`32K → 250K`): TTFT `76.7× → 175.6×`, E2E-64 `12.09× → 58.98×` cold (`73.01×` warm), `KL=0.00`, `100%` parity ([`receipts/RUN-INDEX.md`](receipts/RUN-INDEX.md)) | **Built & Verified (`1.3.0`)** |
 | 7 | **LangGraph / LangChain** | Core (Capability V2) | `CowrieLangGraphGuard` ([`python/cowrie/integrations/langgraph.py`](python/cowrie/integrations/langgraph.py)) | Unit & real `langgraph` + `langchain-core` tested; Capability V2 + durable `CWNL0002` + `make_langgraph_interrupt_approver` HITL | **Built & Verified (`1.3.0`)** |
 | 8 | **PydanticAI** | Core (Capability V2) | `CowriePydanticAIGuard` ([`python/cowrie/integrations/pydantic_ai.py`](python/cowrie/integrations/pydantic_ai.py)) | Unit & real `pydantic-ai-slim 2.77.0` tested; preserves `RunContext`, Capability V2 HITL | **Built & Verified (`1.3.0`)** |
@@ -33,13 +33,14 @@
 ## 2. Release & Distribution Checklist (`v1.3.0` — Phase 0)
 
 - [x] **73-Run Empirical Reframe (`Profile E`/`C`, `A2-Split`, `S3`, Security V2 `205/205`)** complete and indexed in [`receipts/RUN-INDEX.md`](receipts/RUN-INDEX.md).
-- [x] **Formal & Differential Verification** complete: 37 Bend laws + 40 Lean 4 theorems, 753-case 4-oracle harness (`rust`/`wasm`/`py`/`bend`, 0 disagreements), 4 `cargo-fuzz` targets, `FINDING-01`/`02`/`04`/`06` resolved, `FINDING-05` mitigated via `WalStore::open_anchored`.
+- [x] **Formal & Differential Verification** complete: **40 Lean 4 theorems** (`60` mutants rejected), 753-case differential harness (0 disagreements), 4 `cargo-fuzz` targets, `FINDING-01`/`02`/`04`/`06` resolved, `FINDING-05` mitigated via `WalStore::open_anchored`.
+- [x] **Carbon Audit & Autonomy Leases (`COWRIE_LEASE_V1`):** Carbon audit `9/9` regressions green, Rust `31/31`, tiered T0/T1/T2 leases + snapshots + digest + rollback shipped ([`docs/AUTONOMY-LEASES.md`](docs/AUTONOMY-LEASES.md)).
 - [x] **Offline `cowrie verify-bundle`** implemented in Rust Core/CLI + C-ABI + Python (`tests/test_evidence_bundle.py` `7/7` pass).
 - [x] **Public Honesty & Open Science:** `RETRACTION.md` and `CITATION.cff` committed; private `ECONOMIC-IMPACT-AND-OUTREACH.md` excluded from public `main`.
 - [x] **Merge `v1.3.0` cleanly to `origin/main`** and verify GitHub Actions CI (`verify` + `adversarial`) green.
-- [ ] **Tag `v1.3.0` & run Release CI:** Confirm [`.github/workflows/release.yml`](.github/workflows/release.yml) builds all 4 platform wheels (`manylinux_2_28_x86_64`, `manylinux_2_28_aarch64`, `macosx_11_0_arm64`, `win_amd64`), CLI tarballs, and `cowrie-ai-1.3.0.tgz`.
-- [ ] **Publish `cowrie-ai==1.3.0` to PyPI** (`uv publish` or OIDC Trusted Publishing) and verify clean-venv `pip install cowrie-ai`.
-- [ ] **Publish `cowrie-ai@1.3.0` to npm** (`npm publish`) and verify `npx -y cowrie-ai --version`.
+- [x] **Tag & GitHub Release `v1.3.0`:** [GitHub Release `v1.3.0`](https://github.com/Neumenon/cowrie/releases/tag/v1.3.0) published with sdist + `manylinux_2_39` wheel assets.
+- [x] **Publish `cowrie-ai==1.3.0` to PyPI:** Live (`pip install cowrie-ai==1.3.0`, sdist + `manylinux_2_39` wheel).
+- [ ] **Publish `cowrie-ai` to npm & `cowrie-core`/`cowrie-cli` to crates.io:** Not yet published; build from source until live.
 - [ ] **Archive & Mint DOI:** Zenodo DOI + Software Heritage snapshot on `v1.3.0` tag (pre–Jan 3, 2027 NLnet deadline).
 
 ---
@@ -47,7 +48,7 @@
 ## 3. Commercial Control Plane & Upstream Distribution (Phases 1–3)
 
 ### Phase 1 — Closed-Source Control Plane MVP (Separate Private Repo: `cowrie-control-plane`)
-- [x] **MVP Core Built & End-to-End Tested (`/home/omen/cowrie-control-plane`):**
+- [x] **MVP Core Built & End-to-End Tested (separate private repo `cowrie-control-plane`):**
   - Root-signed `TrustBundle` + Ed25519 `kid` rotation (`active_sign` → `verify_only` → `historical_only` / `revoked_at`) + CRL `revocation_epoch` feed + pluggable KMS signer interface.
   - YAML Policy Engine (PDP: `auto` / `hitl` / `deny`, canonical `COWR` arg rules, `tools/list` pin enforcement).
   - Capability V2 Issuance (`COWRIE_CAP_V2\0`, `≤300 s` TTL, two-phase async `-32026 APPROVAL_PENDING`) + Web Approvals Inbox UI + Slack webhook payload builder.
@@ -57,9 +58,9 @@
 ### Phase 2 — Draft-First Upstream Connector PRs & Proof Hub
 - [x] **Draft PR #1 (`vllm-project/vllm`):** Staged honest `Profile C` (`≥32K`, non-`overlayfs`, fail-closed `MambaSpec`) `examples/others/cowrie/` kit with Blackwell receipts (awaiting owner approval to open).
 - [x] **Draft PR #2 (`lancedb/vectordb-recipes`):** Staged `LanceDB → Cowrie Sealed MCP Frame` (`−97.38%` payload hoisting + `COWRIE_CAP_V2` provenance boundary) kit (awaiting owner approval to open).
-- [ ] **Patch Public Websites (PA-9B21):** Remove retracted `16/16` / `"0 hijacks"` copy on `omenworks.dev`, `femiadeniran.com`, and `mostlyquantized.com` and link `RETRACTION.md` + `v1.3.0` receipts.
-- [ ] **MCP & ComfyUI Directories:** List `cowrie-ai@1.3.0` on Official MCP Registry, Smithery, Glama, Cursor Directory, and ComfyUI Registry once PyPI/npm are live.
-- [ ] **NLnet Open Internet Stack (`€5k–€50k`, due Jan 3, 2027 12:00 CET):** Submit Cowrie open binary container + Bend/Lean formal verification + offline `verify-bundle` proposal.
+- [ ] **Deploy Public Website Updates:** Deploy updated `v1.3.0` / Lean 4 sources on `omenworks.dev`, `femiadeniran.com`, and `mostlyquantized.com` linking `RETRACTION.md` + `v1.3.0` receipts.
+- [ ] **MCP & ComfyUI Directories:** List `cowrie-ai==1.3.0` on Official MCP Registry, Smithery, Glama, Cursor Directory, and ComfyUI Registry.
+- [ ] **NLnet Open Internet Stack (`€5k–€50k`, due Jan 3, 2027 12:00 CET):** Submit Cowrie open binary container + Lean 4 formal verification + offline `verify-bundle` proposal.
 
 ### Phase 3 — Next Engineering Unlocks (v1.3.1+ Backlog)
 - [ ] **Query-blind `S3` capsule ablation** (validating general cross-model distillation without query peeking).

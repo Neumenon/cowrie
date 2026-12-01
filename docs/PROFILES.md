@@ -1,8 +1,12 @@
-# Cowrie Deployment Profiles (`Profile E` vs `Profile C`)
+# Cowrie Deployment Profiles (`Profile E` vs `Profile C`, `v1.3.0`)
 
 Empirical benchmarking across `32K–250K` contexts, dense and MoE models (`8B` to `110.5B`), and local `btrfs` vs cloud `overlayfs`/`/dev/shm` filesystems showed that **edge workstations** and **multi-tenant cloud servers** have opposite I/O, caching, and latency regimes.
 
-Cowrie `v1.3.0` ships one shared canonical core (`COWR`, `0x80` taint, Capability V2, fail-closed `verify_hash=True`, `A2-Split`, `S3` capsules) with two explicit deployment presets in `cowrie.profiles`: **Profile E (Edge)** and **Profile C (Cloud)**.
+Cowrie `v1.3.0` (`pip install cowrie-ai==1.3.0`; [GitHub Release `v1.3.0`](https://github.com/Neumenon/cowrie/releases/tag/v1.3.0)) ships one shared canonical core (`COWR`, `0x80` taint, Capability V2, Autonomy Leases `COWRIE_LEASE_V1`, fail-closed `verify_hash=True`, `A2-Split`, `S3` capsules) with two explicit deployment presets in `cowrie.profiles`: **Profile E (Edge)** and **Profile C (Cloud)**.
+
+- **`A2-Split` (both profiles):** `98.2%–100%` KV hit across 5 models, `0 B` KV written, `0` extra turns ([`receipt_exp_b2_a2_multi_engine.json`](../receipts/receipt_exp_b2_a2_multi_engine.json)).
+- **Profile E StatePages (`32K–250K`, RTX 3090 `llama.cpp`):** `12.1× → 59.0×` cold E2E-64, `73×` warm (`100%` parity).
+- **Profile C StatePages (`32K`, Blackwell `vLLM 0.34.0` V4, `/dev/shm`):** 70B dense `5.91×` E2E (`64/64`), `GLM-4.5-Air` `3.30×`, `Mixtral` `3.15×` (`64/64`), `Qwen3.5-35B-A3B` `1.30×` at 32K and **fail-closed** (`MambaSpec`).
 
 ---
 
@@ -95,4 +99,4 @@ vllm serve casperhansen/llama-3.3-70b-instruct-awq \
   --kv-transfer-config '{"kv_connector":"CowrieKVConnectorV1","kv_role":"kv_both","kv_connector_extra_config":{"cowrie_state_dir":"/dev/shm/cowrie_kv"}}'
 ```
 
-See [`docs/SECURITY.md`](SECURITY.md) for security invariants and [`receipts/RUN-INDEX.md`](../receipts/RUN-INDEX.md) for the empirical breakeven curves behind these defaults.
+See [`docs/SECURITY.md`](SECURITY.md) for security invariants, [`docs/AUTONOMY-LEASES.md`](AUTONOMY-LEASES.md) for tiered agent leases (`T0`/`T1`/`T2`), and [`receipts/RUN-INDEX.md`](../receipts/RUN-INDEX.md) for the empirical breakeven curves behind these defaults.

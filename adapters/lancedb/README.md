@@ -1,4 +1,10 @@
-# Cookbook: LanceDB → Cowrie Sealed MCP Frame
+# Cookbook: LanceDB → Cowrie Sealed MCP Frame (`v1.3.0`)
+
+Install Cowrie (`v1.3.0`, [GitHub Release `v1.3.0`](https://github.com/Neumenon/cowrie/releases/tag/v1.3.0)):
+
+```bash
+pip install cowrie-ai==1.3.0
+```
 
 Keep **LanceDB** as your multimodal vector lakehouse, and use **Cowrie** at the boundary between retrieval and the LLM/MCP wire:
 
