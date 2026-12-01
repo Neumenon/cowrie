@@ -60,7 +60,7 @@ Refused to fake `tensor_parallel_size=2` on 1 GPU. Every configured provider was
 ## 3. Complete Receipt Audit Index (`receipts/RUN-INDEX.md` & `RUN-INDEX.json`)
 
 Generated deterministically from all committed reframe receipt JSON files:
-- **[receipts/RUN-INDEX.md](file:///home/omen/cowrie/receipts/RUN-INDEX.md)** & **[receipts/RUN-INDEX.json](file:///home/omen/cowrie/receipts/RUN-INDEX.json)**: **`59` total indexed runs** across Parts 1–5 (every model, total/active params, engine, context tokens, filesystem, replica count, baseline, headline result, and pass/fail/blocked verdict; `0` missing runs, `0` missing fields).
+- **[receipts/RUN-INDEX.md](../receipts/RUN-INDEX.md)** & **[receipts/RUN-INDEX.json](../receipts/RUN-INDEX.json)**: **`59` total indexed runs** across Parts 1–5 (every model, total/active params, engine, context tokens, filesystem, replica count, baseline, headline result, and pass/fail/blocked verdict; `0` missing runs, `0` missing fields).
 
 ---
 

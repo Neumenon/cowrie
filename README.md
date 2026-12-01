@@ -24,7 +24,7 @@
 
 **16 KB-aligned content-addressed binary container, verified KV StatePages (vLLM V4 / `llama.cpp`), `S3` semantic capsules, Capability V2 provenance runtime, and offline `cowrie verify-bundle` auditor — one zero-dependency Rust/WASM core split cleanly into Edge (`Profile E`) and Cloud (`Profile C`).**
 
-> **Package name note:** Install as **`cowrie-ai`** on PyPI and npm (`Neumenon/cowrie`, Apache-2.0). Bare `cowrie` on PyPI belongs to the unrelated SSH/Telnet honeypot.
+> **Package & publish note:** **`cowrie-ai==1.3.0` is published on PyPI** (Apache-2.0), install with `pip install cowrie-ai`. The npm `cowrie-ai` package and crates.io `cowrie-core`/`cowrie-cli` are **not yet published** — build from source for those. Do **not** install bare `cowrie` (unrelated SSH/Telnet honeypot) or the retired legacy packages `cowrie-py`, `cowrie-codec`, or `cowrie-rs` (`Neumenon/cowrie-legacy` codec).
 
 ---
 
@@ -33,7 +33,7 @@
 Cowrie `v1.3.0` keeps **one shared canonical core** (`libcowrie_core`, `cowrie` CLI, `cowrie_core.wasm`) and splits runtime policies cleanly across two profiles instead of forcing one setting onto both local workstations and cloud clusters:
 
 ### Shared Core (Always On, Apache-2.0, 100% Offline-Verifiable)
-- **Canonical `COWR` Wire & Dual-Tree `CWRF` Shards (`canonical.rs`, `shard.rs`):** Bijective, key-order-invariant binary frames (`169.8 ns` zero-alloc verify), 34-byte SHA-256 multihash CIDs, and 16 KB-aligned RFC 6962 Merkle shards.
+- **Canonical `COWR` Wire & Dual-Tree `CWRF` Shards (`canonical.rs`, `shard.rs`):** Bijective, key-order-invariant binary frames (`169.8 ns` zero-alloc C verify on 184 B frame, Ryzen 7 7700X, [`receipt_v1_1_hardening.json`](receipts/receipt_v1_1_hardening.json)), 34-byte SHA-256 multihash CIDs, and 16 KB-aligned RFC 6962 Merkle shards.
 - **Canonical Prefix Splitting (`A2-Split`):** Lifts KV prefix-cache hit rate from **`0.2% → 85.0%`** (`98.2%–100%` across 5 models with volatile trailer split), **`7.0–12.4×`** faster prefill, **`−27.6%`** prompt tokens, **`0 B`** KV written ([`receipt_exp_a3_canonical_prefix.json`](receipts/receipt_exp_a3_canonical_prefix.json)).
 - **Fail-Closed Verified StatePages (`CWSP`):** `verify_hash=True` always on; empty `expected_doc_cid`, empty `expected_runtime_id`, empty `expected_model_sha`, and `verify_hash=False` are rejected unconditionally at the C-ABI boundary (`ERR_INVALID_CONTRACT`).
 - **Sticky Provenance, Capability Tokens V2 (`COWRIE_CAP_V2\0`) & Offline Evidence (`verify-bundle`):** Out-of-band `0x80` taint surviving payloads under 16 KB, `B2-b` slices, `A2-Split`, and `S3` capsules; single-use Ed25519 capabilities bound to `(cid, action, tool, canonical_args_hash, destination, session_id, issued_at, short expiry <= 300s, nonce)` with durable `CWNL0002` nonce ledgers & `StatelessChallengeVerifier`; secret-path blocking (including symlinks); pinned MCP `tools/list` rug-pull detection (`-32025`); and **100% offline `cowrie verify-bundle`** verification of `.cwwal` chains, root-signed `TrustBundle` key lifecycles, and V2 signatures.
@@ -58,6 +58,29 @@ Cowrie `v1.3.0` keeps **one shared canonical core** (`libcowrie_core`, `cowrie` 
 
 ---
 
+## Security Audit, Fixes & Autonomy Leases (Carbon, 2026-11-30)
+
+A three-reviewer Carbon swarm audited `v1.3.0` line by line against the source, not the claims. Seven external findings were triaged — **4 real, 3 partial** — and the audit surfaced additional defects the 205-attack suite had not covered.
+
+**Fixed in `v1.3.0`:**
+- **Session taint root (`COWRIE_TAINT_SET_V1`)** — one capability and one signature cover a whole multi-read tainted snapshot; the old path required one Ed25519 signature per tainted CID and deadlocked the stateless verifier.
+- **Secret-path normalization** — interior quotes, backslash escapes, `file://localhost/`, allowlist `"/"`, dangling/multi-level symlinks, and `_cowrie_*` argument smuggling to child MCP servers.
+- **Bounded JSON parsing and MCP framing** — 64 MiB decoded budget, 65,536-byte key cap, O(1) drain of oversized lines without desynchronising JSON-RPC.
+- **Nonce ledger expiry pruning**, `_find_lib()` fail-closed ABI checks, and safe-path enforcement on `COWRIE_LIB`/`COWRIE_LIB_PATH`.
+- **vLLM connector** — 3× → 1× Merkle verification per hit, TP>1/PP>1 CID parity (was a 0% hit rate), pinned-slab leak and async D2H use-after-release fixes.
+- **`EvidenceBundle` integrity** — revoked keys with `revoked_at == 0`, unsigned Plane C tensors, and unescaped control characters are now refused; `lens.rs` gained a UTF-8 boundary panic fix and an O(N²) → O(N) search.
+
+**Verified:** `tests/test_carbon_audit_regressions.py` **9/9**, security **12/12 classes / 205/205 attacks refused**, Rust **31/31**, full connector, evidence, WASM and conformance suites green. Triage and implementation notes: [`reports/CARBON-AUDIT-TRIAGE.md`](reports/CARBON-AUDIT-TRIAGE.md) · [`reports/CARBON-AUDIT-SUMMARY.md`](reports/CARBON-AUDIT-SUMMARY.md).
+
+**Autonomy leases (`COWRIE_LEASE_V1`)** — bounded autonomy instead of a per-call approval modal:
+- **T0** observe (free) · **T1** reversible workspace writes · **T2** shell, network, credentials, deletes, publishing (never covered by a normal lease)
+- **Single-use** lease for one action, or a **long lease** bounded by time, actions, bytes, external calls and spend
+- Host-pinned workspace root, symlink/`..` escape refusal, executable/config surfaces forced to T2, content-addressed snapshots with `cowrie lease rollback`, durable budgets, checkpoint digest, revocation list, and an optional high-risk T2 co-signature (≤300 s)
+- CLI: `cowrie lease issue|verify|revoke|digest|rollback`; proxy flags `--lease`, `--lease-pubkey`, `--workspace-root`, `--lease-state-dir`, `--require-lease`
+- Model and threat analysis: [`docs/AUTONOMY-LEASES.md`](docs/AUTONOMY-LEASES.md) · implementation report: [`reports/LEASE-IMPLEMENTATION.md`](reports/LEASE-IMPLEMENTATION.md)
+
+---
+
 ## Documentation, Formal Proofs & Receipts
 
 - **Quickstart:** [`docs/QUICKSTART.md`](docs/QUICKSTART.md) — install `cowrie-ai`, CLI, Python `COWR`/`S3`/Capability V2, vLLM plugin check
@@ -75,7 +98,7 @@ Cowrie `v1.3.0` keeps **one shared canonical core** (`libcowrie_core`, `cowrie` 
 ## Quick Install & Verification
 
 ```bash
-pip install cowrie-ai
+pip install cowrie-ai==1.3.0
 cowrie --help
 python3 -c "import cowrie; print(cowrie.__version__)"
 ```
@@ -98,7 +121,7 @@ python3 tests/test_evidence_bundle.py           # Offline cowrie verify-bundle +
 
 ## Ecosystem Connectors
 
-See [`adapters/README.md`](adapters/README.md) and [`ROADMAP.md`](ROADMAP.md) for drop-in integration guides covering **vLLM V1/V4 (`CowrieKVConnectorV1`)**, **`llama.cpp`**, **MCP (`cowrie mcp-proxy`)**, **LangGraph**, **PydanticAI**, **OpenAI Agents SDK**, **ComfyUI**, **Hugging Face Diffusers**, **LanceDB**, **Cloudflare Workers**, and **Eureka LLM / Creative**.
+See [`adapters/README.md`](adapters/README.md) and [`ROADMAP.md`](ROADMAP.md) for integration guides covering **vLLM V1/V4 (`CowrieKVConnectorV1`)**, **`llama.cpp`**, **MCP (`cowrie mcp-proxy`)**, **LangGraph**, **PydanticAI**, **OpenAI Agents SDK**, **ComfyUI**, **Hugging Face Diffusers**, **LanceDB**, **Cloudflare Workers**, and **Eureka LLM / Creative**.
 
 ---
 

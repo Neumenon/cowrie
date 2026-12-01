@@ -1,6 +1,6 @@
 # Cowrie Ecosystem Connectors & Runtime Adapters (`v1.3.0`)
 
-Drop-in adapters connecting one zero-dependency Rust/WASM core (`libcowrie_core`, `cowrie` CLI, `cowrie_core.wasm`) into inference engines, agent frameworks, creative pipelines, vector stores, and edge platforms — zero standalone daemons, zero migration.
+Runtime adapters connecting one zero-dependency Rust/WASM core (`libcowrie_core`, `cowrie` CLI, `cowrie_core.wasm`) into inference engines, agent frameworks, creative pipelines, vector stores, and edge platforms (note: `cowrie-ai` PyPI/npm packages are pending `v1.3.0` publish — build from source with `make wheel` / `make wasm` until live).
 
 ## Quick Matrix
 

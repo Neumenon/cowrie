@@ -116,7 +116,7 @@ OFFLINE PATH (Zero Control Plane Required)        v
 
 ---
 
-## 7. Packaging & Pricing *(Estimates anchored to [MARKET-BRIEF.md](file:///home/omen/cowrie/reports/MARKET-BRIEF.md))*
+## 7. Packaging & Pricing *(Estimates anchored to [MARKET-BRIEF.md](MARKET-BRIEF.md))*
 
 | Edition | Mode | Included | Est. Price Range | Target Buyer |
 | :--- | :--- | :--- | :--- | :--- |
@@ -125,7 +125,7 @@ OFFLINE PATH (Zero Control Plane Required)        v
 | **Enterprise** | SaaS or Self-Hosted VPC | BYO KMS/HSM, SCIM, custom RBAC/SoD/break-glass, 1–7 yr WORM, native SIEM/ticketing, compliance packs (FINRA/HIPAA/EU Art. 12), fleet/`S3` lineage, SLA. | **$75K–$300K/yr** *(Est.)* | Finance, healthcare, scaling enterprise AI platforms. |
 | **Sovereign / Fed** | Air-Gapped / SCIF | Zero-egress signed OCI/Helm, FIPS/PKCS#11 HSM, sneakernet sync, CMMC/DFARS/ATO pack, `Profile E` DDIL fleet (**$10–$25/seat/mo** or **$50K–$250K/yr** OEM, Est.). | **$150K–$750K/yr** *(Est.; $50K–$150K pilot)* | Defense primes, public sector, air-gapped workstations. |
 
-**Land → Expand (Est., per [MARKET-BRIEF.md](file:///home/omen/cowrie/reports/MARKET-BRIEF.md)):**
+**Land → Expand (Est., per [MARKET-BRIEF.md](MARKET-BRIEF.md)):**
 **Land (`$25K–$75K/yr`):** Drop-in MCP capability approval + `.cwwal` sidecar + Team CP to unblock one write-capable workflow → **Expand 1 (`$75K–$200K/yr`):** Org-wide OIDC/KMS issuance, cross-agent `S3` verification, SIEM, compliance packs ahead of Dec 2, 2027 EU Art. 12 → **Expand 2 (`$200K–$500K+/yr`):** Full `Profile E` workstation + `Profile C` cloud fleet governance + multi-year forensic vault.
 
 ---

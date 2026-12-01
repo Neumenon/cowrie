@@ -1,6 +1,8 @@
+> **Historical v1.2.0 Archive (2026-11-23):** Superseded by Cowrie `v1.3.0` ([`README.md`](../README.md), [`docs/PROFILES.md`](PROFILES.md), [`docs/SECURITY.md`](SECURITY.md), and [`RETRACTION.md`](../RETRACTION.md)). Kept as a historical design snapshot; do not cite `v1.2.0` claims or `COWRIE_DECLASSIFY_V1` / `CWIV` / `CWZM` defaults as current.
+
 # Making Cowrie — Format Divergence, Complete v1.2 Architecture, 15 Wins, 4-Runtime Parity & WebAssembly
 
-**Interactive Monograph:** [`making-cowrie.html`](making-cowrie.html) (`http://100.108.6.13:8795/making-cowrie.html`)  
+**Interactive Monograph:** [`making-cowrie.html`](making-cowrie.html)  
 **Repository & Spec:** `https://github.com/Neumenon/cowrie` (`v1.2.0`, legacy archived at `Neumenon/cowrie-legacy`)  
 **Updated:** 2026-11-23
 
@@ -15,4 +17,4 @@
 - **07 · Summary**
 
 ## SUMMARY
-Catalog source for `v1.2.0` [making-cowrie.html](file:///home/omen/agent-lib/making-cowrie.html), incorporating all High-to-Medium ROI roadmap completions, zero-import `wasm32-unknown-unknown` (`80.7 KiB` gzipped), symmetric 4-runtime `v1.2` parity across `vLLM`, `llama.cpp`, `Eureka LLM`, and `Eureka Creative Engine v7`, and non-bolt-on `Bend 2.0.35 --verdict` formal verification (`26/26` laws, `13/13` mutants, `2,000` lockstep vectors, `8` bugs `F1`–`F8` closed) backed by `/home/omen/cowrie/receipts/receipt_v1_2_complete.json`, `/home/omen/cowrie/receipts/receipt_v1_2_wasm_and_parity.json`, and `/home/omen/cowrie/receipts/receipt_v1_2_formal_bend.json`.
+Historical `v1.2.0` catalog source for [`making-cowrie.html`](making-cowrie.html), incorporating all High-to-Medium ROI roadmap completions, zero-import `wasm32-unknown-unknown` (`80.7 KiB` gzipped), symmetric 4-runtime `v1.2` parity across `vLLM`, `llama.cpp`, `Eureka LLM`, and `Eureka Creative Engine v7`, and non-bolt-on `Bend 2.0.35 --verdict` formal verification (`26/26` laws, `13/13` mutants, `2,000` lockstep vectors, `8` bugs `F1`–`F8` closed) backed by `/home/omen/cowrie/receipts/receipt_v1_2_complete.json`, `/home/omen/cowrie/receipts/receipt_v1_2_wasm_and_parity.json`, and `/home/omen/cowrie/receipts/receipt_v1_2_formal_bend.json`.

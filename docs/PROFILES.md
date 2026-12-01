@@ -87,9 +87,10 @@ cowrie.apply_profile_env("cloud")
 ## vLLM Usage with Profiles
 
 ```bash
-# Cloud serving (>=32K KV StatePages on /dev/shm or dedicated NVMe, never overlayfs)
+# Cloud serving (>=32K pure-attention KV StatePages on /dev/shm or dedicated NVMe, never overlayfs;
+# hybrid MambaSpec models such as Qwen3.5-35B-A3B fail closed per RETRACTION.md & receipts/RUN-INDEX.md)
 COWRIE_PROFILE=cloud \
-vllm serve Qwen/Qwen3.5-35B-A3B-FP8 \
+vllm serve casperhansen/llama-3.3-70b-instruct-awq \
   --enable-prefix-caching \
   --kv-transfer-config '{"kv_connector":"CowrieKVConnectorV1","kv_role":"kv_both","kv_connector_extra_config":{"cowrie_state_dir":"/dev/shm/cowrie_kv"}}'
 ```

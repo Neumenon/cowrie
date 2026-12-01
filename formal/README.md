@@ -19,7 +19,7 @@
    - **3-way native differential lockstep (`2,110` vectors):** compiles [`Main.lean`](lean/Main.lean) to a native Linux binary (`cowrie_lean_oracle`, `7.35 ms` runtime) and cross-checks **`1,544` true 3-way vectors** (`Lean 4 native` × `Bend .mjs` × `Rust WASM`, including all `16` unbiased `StatePage` HMAC/header states with real HMAC-SHA256) plus **`566` 2-way vectors** (`ZigZag64`, `CWZM`, `LiveIvfStore`, `MCP` classifier).
    - Receipt: [`receipts/receipt_v1_2_formal_lean.json`](../receipts/receipt_v1_2_formal_lean.json).
 
-For the full multi-agent adversarial critique record, real Rust/oracle bug ledger (`F1`–`F18`), all `60` mutants (`M01`–`M34` + `LM01`–`LM26`), and `16` Lean semantic refutations, see [`formal/AUDIT.md`](AUDIT.md) and the interactive monograph [`docs/formal-laws.html`](../docs/formal-laws.html).
+For the full multi-agent adversarial critique record, real Rust/oracle bug ledger (`F1`–`F18`), all `60` mutants (`M01`–`M34` + `LM01`–`LM26`), and `16` Lean semantic refutations, see [`formal/AUDIT.md`](AUDIT.md) and the interactive monograph [`docs/archive/formal-laws.html`](../docs/archive/formal-laws.html).
 
 ## Verified Subsystems (`37` Bend Laws · `40` Lean 4 Laws)
 

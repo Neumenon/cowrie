@@ -4,7 +4,7 @@ Keep **LanceDB** as your multimodal vector lakehouse, and use **Cowrie** at the 
 
 1. **Eliminates JSON vector bloat (`−90%+` bytes):** Hoists raw `384–1536d` float lists into compact typed `$tensor` handles (`dtype`, `shape`, `sha256`, `space`).
 2. **Proves integrity end-to-end:** Seals the retrieved slice in a 16 KB-aligned Merkle-authenticated `CWRF` shard (`verify_shard` catches any 1-bit modification).
-3. **Stops RAG prompt injection deterministically (`0x04 -> 0x80`):** Stamps external KB rows `AUTH_UNTRUSTED_EXT`, wraps prompt output in Mealy-escaped fences, and blocks tainted `shell_exec` / `fs_write` / `net_exfil` tool calls unless approved by an RFC 8032 `Ed25519` token.
+3. **Enforces provenance & capability gates (`0x04 -> 0x80`):** Stamps external KB rows `AUTH_UNTRUSTED_EXT`, wraps prompt output in Mealy-escaped fences, and gates tainted `shell_exec` / `fs_write` / `net_exfil` tool calls on RFC 8032 `Ed25519` Capability V2 (`COWRIE_CAP_V2`) tokens (not a prompt-injection firewall; see [`docs/SECURITY.md`](../../docs/SECURITY.md)).
 
 ## 6-Line Usage Inside an MCP Tool
 

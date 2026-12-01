@@ -1,8 +1,10 @@
-# Cowrie Engineering Guide (`v1.2.0`)
+> **Superseded v1.2.0 Guide:** This document reflects the pre-reframe `v1.2.0` surface (including retired `COWRIE_DECLASSIFY_V1`, non-default `CWIV`/`CWZM`, toy 12L `vLLM 0.15.0` proofs, and `26/26` Bend counts). For current `v1.3.0` installation, profiles, security guarantees, and retracted claims, see [`README.md`](../README.md), [`QUICKSTART.md`](QUICKSTART.md), [`PROFILES.md`](PROFILES.md), [`SECURITY.md`](SECURITY.md), and [`RETRACTION.md`](../RETRACTION.md).
 
-Cowrie (`v1.2.0`) is a 16 KB-aligned, content-addressed, provenance-tagged binary container and runtime library for AI inference, retrieval, and tool execution. It serves three consumers from one container layout: LLM context windows (`Plane B` lenses), GPU/NVMe DMA pipelines (`Plane C` 16 KB arenas), and CPU integrity and policy verifiers (`Plane A` canonical wire + `Plane D` causal provenance and Merkle roots).
+# Cowrie Engineering Guide (`v1.2.0` — Historical Snapshot)
 
-Every metric in this guide is backed by a reproducible receipt in [`receipts/`](../receipts/) or `~/tessera-lab/`.
+Cowrie (`v1.2.0`) was a 16 KB-aligned, content-addressed, provenance-tagged binary container and runtime library for AI inference, retrieval, and tool execution. It served three consumers from one container layout: LLM context windows (`Plane B` lenses), GPU/NVMe DMA pipelines (`Plane C` 16 KB arenas), and CPU integrity and policy verifiers (`Plane A` canonical wire + `Plane D` causal provenance and Merkle roots).
+
+Historical metrics below reference [`receipts/`](../receipts/) (external local development receipts from `v1.2` are not committed in this repository; see [`receipts/RUN-INDEX.md`](../receipts/RUN-INDEX.md) for the current 73-run `v1.3.0` ledger).
 
 ---
 

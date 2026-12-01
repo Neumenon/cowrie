@@ -1,9 +1,9 @@
-# Designing a Data Format for the Age of AI (Whitepaper — Working Draft)
+# Designing a Data Format for the Age of AI (Historical v1.2 Snapshot — 2026-11-28)
 
-> **DRAFT STATUS:** Working draft (`docs/ai-data-format.draft.md`) updating `docs/ai-data-format.md` with receipted v1.2 mechanisms (`B2B`, `A2`, `StatePages`, Trust/Taint, Multi-Replica, Handoff, and Decision Thresholds). **Do not publish without owner approval.**  
+> **HISTORICAL SNAPSHOT (`v1.2`, pre-`v1.3.0` reframe):** Preserves the 2026-11-28 `EXP-A1`–`EXP-A10` architecture draft. Several `v1.2` mechanisms documented here (blank-check `COWRIE_DECLASSIFY_V1`, default `CWIV`/`CWZM`, unsplit `A2`, and `vLLM 0.15.0` 12L benchmarks) were retired or gated in `v1.3.0`; see [`README.md`](../README.md), [`docs/PROFILES.md`](PROFILES.md), [`docs/SECURITY.md`](SECURITY.md), and [`RETRACTION.md`](../RETRACTION.md) for current truth.
 > **Date:** 2026-11-28  
-> **Reference Repo:** `/home/omen/cowrie` (`Cowrie v1.2` — Apache-2.0, zero external Rust crates)  
-> **Receipts:** `/home/omen/cowrie/receipts/` (every number below cites its exact receipt file; projections are tagged `[FORECAST]` or `[MODELED]`).
+> **Reference Repo:** `Neumenon/cowrie` (Apache-2.0, zero external Rust crates)  
+> **Receipts:** [`receipts/`](../receipts/) (projections are tagged `[FORECAST]` or `[MODELED]`).
 
 ---
 

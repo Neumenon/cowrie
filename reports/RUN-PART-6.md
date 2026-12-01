@@ -1,11 +1,11 @@
 # Cowrie Reframe — RUN PART 6 (FINAL): Neon + Carbon Adversarial Re-Audit, GCP H100 Correction & Split Edge/Cloud Ship-Kill Matrix
 
 **Timestamp:** 2026-11-29 13:32 CST · **Branch:** `feat/cloud-lane-01` (`formal/` untouched; not merged to `main`)  
-**Complete Evidence Base:** **`60` indexed reframe runs** across Parts 1–6 ([receipts/RUN-INDEX.md](file:///home/omen/cowrie/receipts/RUN-INDEX.md) & [RUN-INDEX.json](file:///home/omen/cowrie/receipts/RUN-INDEX.json)) + `17` prior baseline runs (`EXP-04`, `EXP-A1..A10`, `EXP-B1..B6`) = **`77` total verified runs**.  
+**Complete Evidence Base:** **`60` indexed reframe runs** across Parts 1–6 ([receipts/RUN-INDEX.md](../receipts/RUN-INDEX.md) & [RUN-INDEX.json](../receipts/RUN-INDEX.json)) + `17` prior baseline runs (`EXP-04`, `EXP-A1..A10`, `EXP-B1..B6`) = **`77` total verified runs**.  
 **Swarm Final Audits On Disk:**
-- [NEON-FINAL-AUDIT.md](file:///home/omen/cowrie/reports/reframe/NEON-FINAL-AUDIT.md) (`neon-arch`, Gemini 4 Neon High)
-- [CARBON-SYSTEMS-FINAL-AUDIT.md](file:///home/omen/cowrie/reports/reframe/CARBON-SYSTEMS-FINAL-AUDIT.md) (`carbon-systems`, Gemini 4 Carbon High)
-- [CARBON-PRODUCT-FINAL-AUDIT.md](file:///home/omen/cowrie/reports/reframe/CARBON-PRODUCT-FINAL-AUDIT.md) (`carbon-product`, Gemini 4 Carbon High)
+- [NEON-FINAL-AUDIT.md](reframe/NEON-FINAL-AUDIT.md) (`neon-arch`, Gemini 4 Neon High)
+- [CARBON-SYSTEMS-FINAL-AUDIT.md](reframe/CARBON-SYSTEMS-FINAL-AUDIT.md) (`carbon-systems`, Gemini 4 Carbon High)
+- [CARBON-PRODUCT-FINAL-AUDIT.md](reframe/CARBON-PRODUCT-FINAL-AUDIT.md) (`carbon-product`, Gemini 4 Carbon High)
 
 ---
 

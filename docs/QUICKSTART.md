@@ -7,6 +7,7 @@ Install Cowrie (`cowrie-ai`) and verify the bundled native Rust core (`libcowrie
 ## 1. Install
 
 ```bash
+# Target PyPI package (pending v1.3.0 publish; until live, build from source via `make wheel` or install a release wheel):
 pip install cowrie-ai
 # Or from a built release wheel:
 pip install dist/cowrie_ai-1.3.0-*.whl
