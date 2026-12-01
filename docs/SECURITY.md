@@ -1,4 +1,4 @@
-# Cowrie Security Model (`v1.3.0`)
+# Cowrie Security Model (`v1.3.1`)
 
 This document states **exactly what Cowrie guarantees** and **what Cowrie does not guarantee**.
 
@@ -8,7 +8,7 @@ This document states **exactly what Cowrie guarantees** and **what Cowrie does n
 
 ## 1. What Cowrie Guarantees
 
-All guarantees below are enforced by the audited zero-dependency Rust core (`libcowrie_core` / `cowrie_core.wasm`) and verified by the stateful adversarial suite ([`receipt_security_v1_3_summary.json`](../receipts/receipt_security_v1_3_summary.json), `12/12` attack classes, `205/205` attacks refused), the Carbon audit regression suite (`tests/test_carbon_audit_regressions.py`, `9/9`), Rust core unit tests (`31/31`), and **40 Lean 4 theorems** (`60` mutants rejected; see [`docs/laws-plain-english.md`](laws-plain-english.md)).
+All guarantees below are enforced by the audited zero-dependency Rust core (`libcowrie_core` / `cowrie_core.wasm`) and verified by the stateful adversarial suite ([`receipt_security_v1_3_summary.json`](../receipts/receipt_security_v1_3_summary.json), `12/12` attack classes, `205/205` attacks refused), the audit regression suite (`tests/test_carbon_audit_regressions.py`, `9/9`), Rust core unit tests (`31/31`), and **40 Lean 4 theorems** (`26` Lean kernel mutants + `16` constructive refutations; see [`docs/laws-plain-english.md`](laws-plain-english.md) and [`formal/AUDIT.md`](../formal/AUDIT.md)).
 
 ### 1.1 Byte Integrity & Anti-Malleability (Plane A / Plane C)
 - **Bijective canonical encoding (`COWR`):** Strict UTF-8 byte-sorted key dictionaries, shortest varints, no duplicate keys, no trailing bytes, bounded depth (`MAX_DEPTH = 64`), and deterministic 34-byte SHA-256 multihash CIDs.

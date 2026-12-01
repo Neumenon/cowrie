@@ -27,7 +27,7 @@
 - `harness/cowrie-harness/src/adapters/rust.rs` (`rust`) — Direct `cowrie_core::ffi` (`cowrie_frame_verify`, `cowrie_shard_verify`, `cowrie_statepage_verify_bytes`) + `decode_frame_strict`/`encode_frame` lockstep & bijectivity check (with zero-alloc counting isolated to `cowrie_frame_verify`).
 - `harness/cowrie-harness/src/adapters/python.rs` + `harness/adapters/py_oracle.py` (`py`) — Persistent JSONL subprocess wrapping `tests/independent_cowr_oracle.py` without modifying it.
 - `harness/cowrie-harness/src/adapters/wasm.rs` + `harness/adapters/wasm_oracle.mjs` (`wasm`) — Persistent Node.js subprocess instantiating `/tmp/cowrie-cargo-target/wasm32-unknown-unknown/release/cowrie_core.wasm` via `wasm/cowrie.mjs`.
-- `harness/cowrie-harness/src/adapters/bend.rs` + `harness/adapters/bend_oracle.mjs` (`bend`) — Persistent Node.js subprocess reusing `formal/differential_lockstep.mjs`'s exact invocation of `cowrie_kernel_verified.mjs` (Bend 2.0.35) with automatic lockstep cross-check against `formal/lean/.lake/build/bin/cowrie-lean-oracle` (Lean 4.34.0). Reports `UNAVAILABLE` (`code: None`, never `PASS`) whenever the toolchain/module is absent or an input is outside the formal AST model.
+- `harness/cowrie-harness/src/adapters/bend.rs` + `harness/adapters/bend_oracle.mjs` (`bend`, **legacy tooling**) — Persistent Node.js subprocess reusing `formal/differential_lockstep.mjs`'s invocation of legacy `cowrie_kernel_verified.mjs` (Bend 2.0.35 legacy tooling) with automatic lockstep cross-check against `formal/lean/.lake/build/bin/cowrie-lean-oracle` (Lean 4.34.0, sole formal prover in v1.3+). Reports `UNAVAILABLE` (`code: None`, never `PASS`) whenever the toolchain/module is absent or an input is outside the formal AST model.
 
 ### Step 3 — Manifest Corpus (144 Cases, 116 KB Plain Text JSONL)
 - `harness/gen_phase1_cases.py` — Deterministic manifest generator verifying byte-for-byte parity with `tests/vectors.json` for all 34 ported vectors.
@@ -65,7 +65,7 @@
 | `rust` (native `cowrie-core` FFI) | 144 | 144 | 144 | 0 | 0 |
 | `py` (`tests/independent_cowr_oracle.py`) | 122 | 122 | 122 | 0 | 0 |
 | `wasm` (`cowrie_core.wasm` under Node) | 144 | 144 | 144 | 0 | 0 |
-| `bend` (Bend 2.0.35 + Lean 4.34 lockstep) | 41 | 41 | 41 | 0 | 0 |
+| `bend` (legacy Bend 2.0.35 tooling + Lean 4.34 lockstep) | 41 | 41 | 41 | 0 | 0 |
 
 ### Missing-Toolchain Verification (`COWRIE_BEND_MJS=/nonexistent/missing.mjs`)
 

@@ -1,6 +1,6 @@
 {
-  "generated_at": "2026-11-29T13:33:29-0600",
-  "branch": "feat/cloud-lane-01",
+  "generated_at": "2026-12-01T00:00:00-0600",
+  "branch": "main (v1.3.1)",
   "total_runs": 73,
   "runs": [
     {
@@ -27,11 +27,11 @@
       "params_active": "N/A",
       "engine": "libcowrie_core.so (Rust SHA-NI parallel Merkle WorkerPool)",
       "context_tokens": "4,096",
-      "filesystem": "btrfs (/home/omen)",
+      "filesystem": "btrfs NVMe",
       "replica_count": "1 + 32 forks",
       "baseline": "COWRIE_FORK_POOL_REINIT=0 (legacy single-threaded post-fork fallback)",
-      "headline_result": "Post-fork cliff 8.05x-8.91x cut by 6.36x-6.55x (12.3-15.7ms); 32/32 forks 0 deadlocks, 100% Merkle parity",
-      "status": "PASS"
+      "headline_result": "Post-fork cliff 8.05x-8.91x cut by 6.36x-6.55x (12.3-15.7ms); 32/32 forks 0 deadlocks, 100% Merkle parity; raw receipt verdict=FAIL (qwen35_9b_4k fixed_ratio_vs_parent_x=1.36x vs <=1.35x gate)",
+      "status": "FAIL_THRESHOLD_1.36x_VS_1.35x (32/32 PARITY PASS)"
     },
     {
       "part": "Part 1",
@@ -300,7 +300,7 @@
       "filesystem": "tmpfs (/dev/shm, durable=False)",
       "replica_count": 1,
       "baseline": "Plain vLLM native prefix cache across OS restart (vs V3 BLOCKED)",
-      "headline_result": "4.29GB | save 4947.6 / load 9053.3 MB/s | TTFT 2.749x | E2E64 1.598x | R*=0.769 | parity v4=64/64 (native=64/64)",
+      "headline_result": "4.29GB | save 4947.6 / load 9053.3 MB/s | TTFT 2.749x | E2E64 1.598x | R*_save=0.769 (R*_total=1.581 incl. 918.1ms fg store) | parity v4=64/64 (native=64/64)",
       "status": "PASS"
     },
     {
@@ -811,7 +811,7 @@
       "replica_count": 1,
       "baseline": "Plain vLLM native prefix cache across OS restart (32K)",
       "headline_result": "23.71GiB wt + 0.66GiB KV | prefill/dec 41.7%/58.3% | TTFT 5.563x | E2E64 1.533x | save 4547.8/load 8524.3 MB/s | R*=0.184 | parity v4=0/64 (nat=36/64) | QA nat=3/3 cow=3/3",
-      "status": "FAIL_PARITY_GATE"
+      "status": "FAIL_PARITY_GATE (overrides raw script label PASS_WITH_AWQ_NONDET_CAVEAT due to parity_v4=0/64)"
     },
     {
       "part": "Part 5",
@@ -1098,5 +1098,7 @@
       "headline_result": "12/12 classes, 205/205 attacks refused (100.0%) -> SECURITY_DONE",
       "status": "SECURITY_DONE"
     }
-  ]
+  ],
+  "total_indexed_entries": 73,
+  "total_runs_excluding_summary": 72
 }

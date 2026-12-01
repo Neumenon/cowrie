@@ -65,7 +65,7 @@ Per Phase 1 constraints, **no production code, wire format, or error numbering w
 - **Oracle domain boundaries observed:**
   - `rust` and `wasm`: evaluate **144 / 144** cases (Plane A `COWR`, Plane C/D `CWRF` shards, and `CWSP` StatePages) with **0** disagreements.
   - `py` (`tests/independent_cowr_oracle.py`, untouched): evaluates **122 / 144** cases (all Plane A `COWR` frames) with **0** disagreements; does not implement `CWRF`/`CWSP` shard verification (22 cases).
-  - `bend` (`cowrie_kernel_verified.mjs` + `cowrie-lean-oracle` lockstep): evaluates **41 / 144** cases (every case inside the formally verified AST domain: header metadata `L26`, canonical int/uint `L10/L11`, IEEE-754 float64 `L31`, map key sorting/unused-dict-key `L22`, and StatePage HMAC-first precedence `L36/F13`) with **0** disagreements; returns `UNAVAILABLE` (never `PASS`) on the 103 cases outside its formal AST model (raw LEB128 wire bytes, UTF-8 byte validation, depth/alloc limits, truncations, CWRF SHA-256 Merkle proofs) or whenever the Bend toolchain/module is absent.
+  - `bend` (legacy Bend 2.0.35 `cowrie_kernel_verified.mjs` tooling + Lean 4.34 `cowrie-lean-oracle` lockstep): evaluates **41 / 144** cases (every case inside the formally verified AST domain: header metadata `L26`, canonical int/uint `L10/L11`, IEEE-754 float64 `L31`, map key sorting/unused-dict-key `L22`, and StatePage HMAC-first precedence `L36/F13`) with **0** disagreements; returns `UNAVAILABLE` (never `PASS`) on the 103 cases outside its formal AST model (raw LEB128 wire bytes, UTF-8 byte validation, depth/alloc limits, truncations, CWRF SHA-256 Merkle proofs) or whenever the legacy Bend toolchain/module is absent.
 
 ---
 

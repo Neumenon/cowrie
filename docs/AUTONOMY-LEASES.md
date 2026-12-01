@@ -1,4 +1,4 @@
-# Carbon — Autonomy Leases (`COWRIE_LEASE_V1`)
+# Cowrie Autonomy Leases (`COWRIE_LEASE_V1`)
 
 Humans want autonomous agents, not a per-call approval modal. Cowrie Autonomy Leases implement **bounded autonomy with checkpoints**: a cryptographically signed lease granted once (single action) or for a bounded work window, enforced locally with zero per-call network calls, strict risk tiers, atomic budgets, content-addressed reversibility, and a compact human digest at every checkpoint.
 

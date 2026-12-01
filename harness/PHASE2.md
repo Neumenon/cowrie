@@ -34,7 +34,7 @@
   - `CWIV` index (`k=2` clusters, `dim=8`) via `cowrie_core::ivf::write_colocated_ivf_shard`
   - `CWZM` zoned shard (4 sorted records) via `cowrie_core::zonemap::write_zoned_shard`
   - `CWAL` log (4 records: 3 frames + 1 tombstone) via `cowrie_core::wal::WalStore::{open,append_frame,append_tombstone}`
-- Extended `harness/cowrie-harness` (`EvalContext { container, hmac_key }`) so `rust`, `wasm`, and `bend` support explicit container routing and HMAC-keyed `CWSP` verification without changing Phase 1 auto-sniffing behavior.
+- Extended `harness/cowrie-harness` (`EvalContext { container, hmac_key }`) so `rust`, `wasm`, and `bend` (legacy Bend tooling + Lean 4.34 oracle lockstep) support explicit container routing and HMAC-keyed `CWSP` verification without changing Phase 1 auto-sniffing behavior.
 
 ### Step 6 — Structure-Aware Fuzzer in Separate Workspace (`0e399b7`)
 - **`fuzz/` standalone workspace:** `[workspace] members = ["."]` in `fuzz/Cargo.toml`, `exclude = ["fuzz"]` in root `Cargo.toml`, and `fuzz/.gitignore` ignoring `/Cargo.lock`, `/target/`, `/corpus/`, `/artifacts/`, `/coverage/`.
@@ -93,7 +93,7 @@
 | `rust` (native `cowrie-core` FFI + readers) | 753 | 753 | 753 | 0 | 0 |
 | `wasm` (`cowrie_core.wasm` under Node) | 706 | 706 | 706 | 0 | 0 |
 | `py` (`tests/independent_cowr_oracle.py`) | 603 | 603 | 603 | 0 | 0 |
-| `bend` (Bend 2.0.35 + Lean 4.34 lockstep) | 47 | 47 | 47 | 0 | 0 |
+| `bend` (legacy Bend 2.0.35 tooling + Lean 4.34 lockstep) | 47 | 47 | 47 | 0 | 0 |
 
 Wire-level ABI coverage: **25 / 33** `CowrieError` codes (`1..=22, 24, 27, 32`). The remaining 8 codes (`23, 25, 26, 28, 29, 30, 31, 33`) require contextual API expectations, `TrustLedger`, JSON parser input, OS I/O faults, or FFI panic traps.
 

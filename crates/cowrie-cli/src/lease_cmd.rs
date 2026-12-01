@@ -89,12 +89,47 @@ fn load_lease_policy(policy_path: &str) -> LeasePolicy {
 }
 
 pub fn lease_usage() {
-    eprintln!(
+    println!(
         "Usage:\n\
          \x20 cowrie lease issue (--seed <64-hex> | --seed-file <path|->) [--high-risk-seed <64-hex> | --high-risk-seed-file <path>] --lease-id <id> --subject <session-id> --workspace-root <dir> --tier T0|T1|T2 --actions <csv> --tools <csv> [--deny-paths <csv>] [--taint-root <64-hex>] [--max-actions <N>] [--max-bytes <N>] [--max-external-calls <N>] [--max-spend-units <N>] [--ttl <secs>] [--checkpoint-every <secs>] [--single-use | --long-lease] [--high-risk] [--nonce <32-hex>] [--policy <policy.json>] [--out <lease.json>]\n\
          \x20 cowrie lease verify <lease.json> --lease-pubkey <64-hex|path.pub> [--high-risk-pubkey <64-hex|path.pub>] [--subject <session-id>] [--workspace-root <dir>] [--revocations <path>] [--policy <policy.json>]\n\
          \x20 cowrie lease revoke --lease-id <id> [--state-dir <dir>] [--revocations <path>] [--reason <text>] [--seed-file <path>]\n\
          \x20 cowrie lease digest --lease <id> [--since <seq>] [--state-dir <dir>]\n\
+         \x20 cowrie lease rollback --lease <id> --to <seq> [--state-dir <dir>] [--max-snapshot-bytes <N>]"
+    );
+}
+
+fn lease_issue_usage() {
+    println!(
+        "Usage:\n\
+         \x20 cowrie lease issue (--seed <64-hex> | --seed-file <path|->) [--high-risk-seed <64-hex> | --high-risk-seed-file <path>] --lease-id <id> --subject <session-id> --workspace-root <dir> --tier T0|T1|T2 --actions <csv> --tools <csv> [--deny-paths <csv>] [--taint-root <64-hex>] [--max-actions <N>] [--max-bytes <N>] [--max-external-calls <N>] [--max-spend-units <N>] [--ttl <secs>] [--checkpoint-every <secs>] [--single-use | --long-lease] [--high-risk] [--nonce <32-hex>] [--policy <policy.json>] [--out <lease.json>]"
+    );
+}
+
+fn lease_verify_usage() {
+    println!(
+        "Usage:\n\
+         \x20 cowrie lease verify <lease.json> --lease-pubkey <64-hex|path.pub> [--high-risk-pubkey <64-hex|path.pub>] [--subject <session-id>] [--workspace-root <dir>] [--revocations <path>] [--policy <policy.json>]"
+    );
+}
+
+fn lease_revoke_usage() {
+    println!(
+        "Usage:\n\
+         \x20 cowrie lease revoke --lease-id <id> [--state-dir <dir>] [--revocations <path>] [--reason <text>] [--seed-file <path>]"
+    );
+}
+
+fn lease_digest_usage() {
+    println!(
+        "Usage:\n\
+         \x20 cowrie lease digest --lease <id> [--since <seq>] [--state-dir <dir>]"
+    );
+}
+
+fn lease_rollback_usage() {
+    println!(
+        "Usage:\n\
          \x20 cowrie lease rollback --lease <id> --to <seq> [--state-dir <dir>] [--max-snapshot-bytes <N>]"
     );
 }
@@ -120,6 +155,10 @@ pub fn run_lease_command(args: &[String]) {
 }
 
 fn cmd_lease_issue(args: &[String]) {
+    if args.iter().any(|a| a == "--help" || a == "-h") {
+        lease_issue_usage();
+        return;
+    }
     let mut seed: Option<[u8; 32]> = None;
     let mut high_risk_seed: Option<[u8; 32]> = None;
     let mut lease_id: Option<String> = None;
@@ -406,8 +445,12 @@ fn cmd_lease_issue(args: &[String]) {
 }
 
 fn cmd_lease_verify(args: &[String]) {
+    if args.iter().any(|a| a == "--help" || a == "-h") {
+        lease_verify_usage();
+        return;
+    }
     if args.is_empty() {
-        lease_usage();
+        lease_verify_usage();
         process::exit(2);
     }
     let lease_path = &args[0];
@@ -522,6 +565,10 @@ fn cmd_lease_verify(args: &[String]) {
 }
 
 fn cmd_lease_revoke(args: &[String]) {
+    if args.iter().any(|a| a == "--help" || a == "-h") {
+        lease_revoke_usage();
+        return;
+    }
     let mut lease_id: Option<String> = None;
     let mut state_dir: Option<PathBuf> = None;
     let mut revocations_path: Option<PathBuf> = None;
@@ -585,6 +632,10 @@ fn cmd_lease_revoke(args: &[String]) {
 }
 
 fn cmd_lease_digest(args: &[String]) {
+    if args.iter().any(|a| a == "--help" || a == "-h") {
+        lease_digest_usage();
+        return;
+    }
     let mut lease_id: Option<String> = None;
     let mut since_seq: u64 = 0;
     let mut state_dir: Option<PathBuf> = None;
@@ -638,6 +689,10 @@ fn cmd_lease_digest(args: &[String]) {
 }
 
 fn cmd_lease_rollback(args: &[String]) {
+    if args.iter().any(|a| a == "--help" || a == "-h") {
+        lease_rollback_usage();
+        return;
+    }
     let mut lease_id: Option<String> = None;
     let mut to_seq: Option<u64> = None;
     let mut state_dir: Option<PathBuf> = None;

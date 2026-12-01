@@ -1199,7 +1199,7 @@ def main() -> int:
 
     summary = {
         "suite": "cowrie_v1_3_security_adversarial_fuzz",
-        "version": "1.3.0",
+        "version": cowrie.__version__,
         "timestamp_utc": ts,
         "attack_classes_total": len(results),
         "attack_classes_passed": sum(1 for r in results if r["passed"]),

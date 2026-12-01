@@ -12,7 +12,7 @@ import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence
 
-__version__ = "1.3.0"
+__version__ = "1.3.1"
 
 AUTH_SYS_POLICY    = 0x01
 AUTH_VERIFIED_TOOL = 0x02

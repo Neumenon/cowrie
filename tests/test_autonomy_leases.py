@@ -948,6 +948,38 @@ def test_file_hot_reload_fresh_v2_t2_spend_budget_and_tampered_rollback_cli() ->
             _close(p_pay)
 
 
+def test_cli_help_flags_and_unpublished_npx_refusal() -> None:
+    """Regression test (ASTRA-12): all documented `--help` / `-h` commands exit 0 with usage,
+    and `mcp-config --bin npx` refuses while npm `cowrie-ai` is unpublished."""
+    help_cases = [
+        (["lease", "--help"], "cowrie lease issue"),
+        (["lease", "issue", "--help"], "cowrie lease issue"),
+        (["lease", "issue", "-h"], "cowrie lease issue"),
+        (["lease", "verify", "--help"], "cowrie lease verify"),
+        (["lease", "revoke", "--help"], "cowrie lease revoke"),
+        (["lease", "digest", "--help"], "cowrie lease digest"),
+        (["lease", "rollback", "--help"], "cowrie lease rollback"),
+        (["verify-bundle", "--help"], "cowrie verify-bundle"),
+        (["verify-bundle", "-h"], "cowrie verify-bundle"),
+        (["mcp-proxy", "--help"], "cowrie mcp-proxy"),
+        (["mcp-proxy", "-h"], "cowrie mcp-proxy"),
+        (["mcp-config", "--help"], "cowrie mcp-config"),
+    ]
+    for argv, expected_substr in help_cases:
+        res = _run_cli(*argv, check=False)
+        combined = res.stdout + res.stderr
+        assert res.returncode == 0, f"cowrie {' '.join(argv)} exited {res.returncode}: {combined}"
+        assert expected_substr in combined, f"cowrie {' '.join(argv)} missing {expected_substr!r}: {combined}"
+
+    # `mcp-config --bin npx` must refuse while npm cowrie-ai is unpublished
+    npx_res = _run_cli(
+        "mcp-config", "--client", "cursor", "--bin", "npx", "--", "fs", "echo", "ok",
+        check=False,
+    )
+    assert npx_res.returncode != 0, f"expected non-zero for --bin npx, got {npx_res.returncode}: {npx_res.stdout}"
+    assert "unpublished" in npx_res.stderr.lower() and "--bin cowrie" in npx_res.stderr, npx_res.stderr
+
+
 def main() -> int:
     tests = [
         test_expired_replayed_revoked_wrong_subject_and_absent_lease_refused,
@@ -957,6 +989,7 @@ def main() -> int:
         test_digest_rollback_taint_continuity_wal_and_snapshot_cap,
         test_renewal_policy_and_python_guard_parity,
         test_file_hot_reload_fresh_v2_t2_spend_budget_and_tampered_rollback_cli,
+        test_cli_help_flags_and_unpublished_npx_refusal,
     ]
     for fn in tests:
         t0 = time.monotonic()

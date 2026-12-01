@@ -23,7 +23,12 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, "..");
 const WASM_PATH =
   process.env.COWRIE_WASM_PATH ||
-  "/tmp/cowrie-cargo-target/wasm32-unknown-unknown/release/cowrie_core.wasm";
+  path.join(
+    process.env.CARGO_TARGET_DIR || "/tmp/cowrie-cargo-target",
+    "wasm32-unknown-unknown",
+    "release",
+    "cowrie_core.wasm"
+  );
 
 function expectErr(fn, expectedCode) {
   try {

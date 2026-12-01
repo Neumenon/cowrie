@@ -1,6 +1,6 @@
-# Cowrie Edge MCP Gateway for Cloudflare Workers (`v1.3.0`)
+# Cowrie Edge MCP Gateway for Cloudflare Workers (`v1.3.1`)
 
-Deploy Cowrie's zero-import `cowrie_core.wasm` (`115.7 KiB` gzipped / `289.7 KiB` raw in `v1.3.0`, zero host imports; build from source — npm `cowrie-ai` is not published) as a Cloudflare Worker in front of a Streamable HTTP MCP server or edge AI API:
+Deploy Cowrie's zero-import `cowrie_core.wasm` (`135.2 KiB` gzipped / `364.8 KiB` raw in `v1.3.1`, zero host imports, [`receipt_v1_3_wasm_and_binaries.json`](../../receipts/receipt_v1_3_wasm_and_binaries.json); build from source — npm `cowrie-ai` is not published) as a Cloudflare Worker in front of a Streamable HTTP MCP server or edge AI API:
 
 - **`POST /mcp`** — Virtualizes oversized (`>= 16 KB`) MCP responses into Mealy-fenced atlases, injects `cowrie_get` for bounded RFC 6901 / grep / line slicing, and blocks unsigned tainted privileged calls with `-32025` at the edge. Backed by **`CowrieMcpSessionDO` (Cloudflare Durable Objects)** in [`wrangler.toml`](wrangler.toml) so virtualized handles and causal `0x80` taint survive global V8 isolate evictions.
 - **`POST /v1/verify`** — Zero-alloc `COWR` / `CWRF` Merkle verification.

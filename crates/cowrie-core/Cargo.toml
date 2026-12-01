@@ -7,7 +7,7 @@ repository.workspace = true
 homepage.workspace = true
 keywords.workspace = true
 categories.workspace = true
-description = "Cowrie: 16 KB-aligned, content-addressed, trust-tagged binary format for local AI runtimes."
+description = "Cowrie: 16 KB-aligned content-addressed AI container, Profile E/C verified KV StatePages, S3 capsules, Capability V2, Autonomy Leases, and offline verify-bundle core."
 
 [lib]
 name = "cowrie_core"

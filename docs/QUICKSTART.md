@@ -1,4 +1,4 @@
-# Cowrie Quickstart (`v1.3.0`)
+# Cowrie Quickstart (`v1.3.1`)
 
 Install Cowrie (`cowrie-ai`) and verify the bundled native Rust core (`libcowrie_core`), `cowrie` CLI, Capability V2 signing, S3 capsules, Profile E/C presets, and vLLM plugin hook in under 60 seconds.
 
@@ -6,13 +6,13 @@ Install Cowrie (`cowrie-ai`) and verify the bundled native Rust core (`libcowrie
 
 ## 1. Install
 
-**`cowrie-ai==1.3.0` is published on PyPI** (Apache-2.0, sdist + `manylinux_2_39` wheel) and on [GitHub Releases (`v1.3.0`)](https://github.com/Neumenon/cowrie/releases/tag/v1.3.0):
+**`cowrie-ai==1.3.1` is published on PyPI** (Apache-2.0, sdist + `manylinux_2_39_x86_64` wheel) and on [GitHub Releases (`v1.3.1`)](https://github.com/Neumenon/cowrie/releases/tag/v1.3.1):
 
 ```bash
-pip install cowrie-ai==1.3.0
+pip install cowrie-ai==1.3.1
 ```
 
-> **Registry note:** npm `cowrie-ai` and crates.io `cowrie-core`/`cowrie-cli` are **not published** — build those targets from source (`make wasm` / `cargo build --release`). Do not install bare `cowrie` (unrelated SSH/Telnet honeypot) or retired legacy codec packages (`Neumenon/cowrie-legacy`).
+> **Platform & registry note:** Linux `x86_64` hosts with glibc `>= 2.39` receive the prebuilt `manylinux_2_39_x86_64` wheel. Older Linux distributions (`glibc < 2.39`), `aarch64`, macOS, and Windows install automatically from the sdist (requires Rust `cargo`; compiles offline in `<10 s` with zero external crates). npm `cowrie-ai` and crates.io `cowrie-core`/`cowrie-cli` are **not published** — build those targets from source (`make wasm` / `cargo build --release`). Do not install bare `cowrie` (unrelated SSH/Telnet honeypot) or retired legacy codec packages (`Neumenon/cowrie-legacy`).
 
 Verify installation:
 ```bash
@@ -79,6 +79,7 @@ import os, time, cowrie
 
 seed = os.urandom(32)
 pubkey = cowrie.ed25519_pubkey(seed)
+ext_frame = cowrie.encode_json({"snippet": "external web note"}, authority=cowrie.AUTH_UNTRUSTED_EXT)
 tainted_cid = cowrie.verify_frame(ext_frame)["cid"]
 now = int(time.time())
 

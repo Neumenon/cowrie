@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Making an AI-Native Data Format — Cowrie Field Manual (Vol. I)</title>
   <link rel="icon" href="data:,">
-  <link rel="stylesheet" href="making-manual.css">
+  <link rel="stylesheet" href="../making-manual.css">
 </head>
 <body>
 <div role="note" style="background:#1c1e21;color:#f5f4ef;font:600 13px/1.4 ui-monospace,SFMono-Regular,Menlo,monospace;padding:10px 16px;text-align:center;border-bottom:2px solid #c2410c;">Historical v1.2 — not current guidance. See Cowrie v1.3.0 (README.md, RETRACTION.md, docs/SECURITY.md, docs/PROFILES.md).</div>
@@ -87,7 +87,7 @@
       <span class="fig-meta">ARCHIVAL PLATE 00 &middot; CLICK TO ZOOM</span>
     </div>
     <div class="fig-body flush">
-      <img src="ai-data-format-assets/plate0_hero.png" alt="Frontispiece: Three strata of an AI-native container"
+      <img src="../ai-data-format-assets/plate0_hero.png" alt="Frontispiece: Three strata of an AI-native container"
            onclick="openLightbox(this.src, 'FIG_000 — Multi-resolution symbolic lenses above, ruled canonical ledger + trust membrane in the middle, and 16 KB aligned tensor blocks below.')">
     </div>
     <figcaption class="fig-cap">
@@ -139,7 +139,7 @@
         <span class="fig-meta">1200 &times; 650 @ 2&times; &middot; PLATE I</span>
       </div>
       <div class="fig-body flush">
-        <img src="ai-data-format-assets/plate1_epochs.png" alt="Four Epochs of Data Formats"
+        <img src="../ai-data-format-assets/plate1_epochs.png" alt="Four Epochs of Data Formats"
              onclick="openLightbox(this.src, 'FIG_001 — Evolution from single-consumer bottlenecks to the tri-consumer collision of LLM attention, GPU DMA, and deterministic verification.')">
       </div>
       <figcaption class="fig-cap">
@@ -255,7 +255,7 @@
         <span class="fig-meta">1200 &times; 740 @ 2&times; &middot; PLATE II</span>
       </div>
       <div class="fig-body flush">
-        <img src="ai-data-format-assets/plate2_anatomy.png" alt="Physical wire cutaway of a sealed Cowrie frame"
+        <img src="../ai-data-format-assets/plate2_anatomy.png" alt="Physical wire cutaway of a sealed Cowrie frame"
              onclick="openLightbox(this.src, 'FIG_002 — Physical byte layout showing the 64-byte cache-line header, sorted Plane A symbolic core, Plane B mipmap index, 0x00 alignment pad, Plane C 16 KB aligned tensor arena, and Plane D Merkle trailer.')">
       </div>
       <figcaption class="fig-cap">
@@ -355,7 +355,7 @@
         <span class="fig-meta">1200 &times; 700 @ 2&times; &middot; PLATE III</span>
       </div>
       <div class="fig-body flush">
-        <img src="ai-data-format-assets/plate3_mipmap.png" alt="Semantic Mipmaps token reduction across R0 to R3"
+        <img src="../ai-data-format-assets/plate3_mipmap.png" alt="Semantic Mipmaps token reduction across R0 to R3"
              onclick="openLightbox(this.src, 'FIG_004 — Progressive attention zoom on W2 multimodal record: flat JSON burns 10,024 tokens; R2 drops to 255 tokens (-97.5%); R0 triage handle takes 26 tokens (385x smaller).')">
       </div>
       <figcaption class="fig-cap">
@@ -393,7 +393,7 @@
         <span class="fig-meta">1200 &times; 690 @ 2&times; &middot; PLATE IV</span>
       </div>
       <div class="fig-body flush">
-        <img src="ai-data-format-assets/plate4_trust.png" alt="Structural Trust Membrane 4 authority lanes"
+        <img src="../ai-data-format-assets/plate4_trust.png" alt="Structural Trust Membrane 4 authority lanes"
              onclick="openLightbox(this.src, 'FIG_005 — Out-of-band length-prefixed authority lanes (0x01 policy, 0x02 tool, 0x04 untrusted, 0x08 model synth) prevent any payload string from forging a frame delimiter.')">
       </div>
       <figcaption class="fig-cap">
@@ -458,7 +458,7 @@
       <div class="prose-main">
         <p>
           Architectural claims deserve receipts, not adjectives. Running our reference codec
-          (<a class="ink-link" href="ai-data-format-assets/bench_format.py">bench_format.py</a>) across four
+          (<a class="ink-link" href="../ai-data-format-assets/bench_format.py">bench_format.py</a>) across four
           canonical AI workloads&mdash;a 12-step mixed-trust agent trace (<code>W1</code>), a multimodal record with
           a <code>1536d f32</code> embedding plus <code>64&times;64 i8</code> vision grid (<code>W2</code>), a
           100-row retrieval table (<code>W3</code>), and a 40-claim epistemic DAG (<code>W4</code>)&mdash;exposes
@@ -483,7 +483,7 @@
         <span class="fig-meta">bench_receipt.json &middot; PLATE V</span>
       </div>
       <div class="fig-body flush">
-        <img src="ai-data-format-assets/plate5_benchmarks.png" alt="Workloads W1-W4 benchmarks and capability atlas"
+        <img src="../ai-data-format-assets/plate5_benchmarks.png" alt="Workloads W1-W4 benchmarks and capability atlas"
              onclick="openLightbox(this.src, 'FIG_007 — Token and byte comparisons across W1–W4 alongside the 6-axis architectural capability atlas.')">
       </div>
       <div class="fig-body">
@@ -572,7 +572,7 @@
           <span class="fig-meta">PLATE VI</span>
         </div>
         <div class="fig-body flush">
-          <img src="ai-data-format-assets/plate6_lab_results.png" alt="Live lab results H1-H5"
+          <img src="../ai-data-format-assets/plate6_lab_results.png" alt="Live lab results H1-H5"
                onclick="openLightbox(this.src, 'FIG_008 — H1–H5 verification across Rust/Python codec parity, Qwen3.5 BPE, CUDA __dp4a 0.0359 ms warm search (3,767x vs SQLite), 24/24 taint defense, and 23.71 GB/s StatePage DMA.')">
         </div>
         <figcaption class="fig-cap">
@@ -586,7 +586,7 @@
           <span class="fig-meta">PLATE VII</span>
         </div>
         <div class="fig-body flush">
-          <img src="ai-data-format-assets/plate7_edge_curves.png" alt="Adversarial edge-case curves E1-E5"
+          <img src="../ai-data-format-assets/plate7_edge_curves.png" alt="Adversarial edge-case curves E1-E5"
                onclick="openLightbox(this.src, 'FIG_009 — E1–E5 adversarial curves: SQLite B-tree beats cold full-shard GPU scan below 9% selectivity; Alpha32 R0 drops 73.8%; BIT_TAINTED closes multi-hop laundering.')">
         </div>
         <figcaption class="fig-cap">
@@ -604,7 +604,7 @@
         <span class="fig-meta">Qwen3.5-9B &middot; 13,800 TOK &middot; 5.30 GB NVMe &middot; PLATE VIII</span>
       </div>
       <div class="fig-body flush">
-        <img src="ai-data-format-assets/plate8_live_model_proofs.png" alt="Live local model and 10M-vector NVMe proofs U1-U3"
+        <img src="../ai-data-format-assets/plate8_live_model_proofs.png" alt="Live local model and 10M-vector NVMe proofs U1-U3"
              onclick="openLightbox(this.src, 'FIG_010 — U1: 24/24 paired Qwen3.5-9B parity at 1.93x–4.43x speedup; U2: 0.00 KL exact StatePage restore (and Q4_0 split-precision 180.2 MB at 24.1 ms warm / 136.7x); U3-v0.3: 7.07 ms cold O_DIRECT QD=16 10M-vector NVMe search.')">
       </div>
       <figcaption class="fig-cap">
@@ -722,7 +722,7 @@
       </div>
       <figcaption class="fig-cap">
         <span><strong>Unit contract gate <code>G-C6</code>:</strong> <code>1 MB StatePage</code> saves in <code>0.83 ms</code>, verifies + loads in <code>0.52 ms</code>, and rejects swapped model weights with exact <code>ERR_MODEL_MISMATCH (-23)</code>.</span>
-        <span><a class="ink-link" href="../receipts/c0-v7-cowrie-receipt.txt">c0-v7-cowrie-receipt.txt</a> &middot; <a class="ink-link" href="../receipts/c0-v7-e2e-receipt.txt">c0-v7-e2e (18/18)</a></span>
+        <span><a class="ink-link" href="../../receipts/c0-v7-cowrie-receipt.txt">c0-v7-cowrie-receipt.txt</a> &middot; <a class="ink-link" href="../../receipts/c0-v7-e2e-receipt.txt">c0-v7-e2e (18/18)</a></span>
       </figcaption>
     </figure>
   </section>
@@ -760,8 +760,8 @@
     <span>EUREKA FIELD MANUAL &middot; VOL. I (COWRIE v1.0) &middot; 2026-11-23</span>
     <span>
       <a href="making-cowrie.html">Next: Vol. II Creative Engine v7 &rarr;</a> &middot;
-      <a href="ai-data-format-assets/bench_format.py">bench_format.py</a> &middot;
-      <a href="../receipts/c0-v7-cowrie-receipt.txt">v7 Cowrie Receipt</a> &middot;
+      <a href="../ai-data-format-assets/bench_format.py">bench_format.py</a> &middot;
+      <a href="../../receipts/c0-v7-cowrie-receipt.txt">v7 Cowrie Receipt</a> &middot;
       <a href="ai-data-format.md">Markdown</a>
     </span>
   </footer>

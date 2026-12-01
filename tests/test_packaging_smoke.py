@@ -1,17 +1,18 @@
 #!/usr/bin/env python3
-"""Packaging & Clean-Venv Install Smoke Test for `cowrie-ai` v1.3.0.
+"""Packaging & Clean-Venv Install Smoke Test for `cowrie-ai` v1.3.1.
 
 Verifies:
   1. Built `sdist` (.tar.gz) and platform `.whl` exist in `WHEEL_DIR` (default `/tmp/cowrie-dist`)
      with ZERO build artifacts (`target/`, `build/`, `dist/`, `*.egg-info`) inside the source tree.
   2. Wheel bundles native `cowrie/libcowrie_core.so`, `cowrie/_bin/cowrie`, `cowrie/profiles.py`,
-     and `cowrie_vllm_adapters/_plugin.py`.
-  3. Sdist bundles Rust sources (`Cargo.toml`, `Cargo.lock`, `crates/`), Python sources, `CHANGELOG.md`,
-     and `docs/{QUICKSTART,PROFILES,SECURITY}.md`.
+     and `cowrie_vllm_adapters/_plugin.py`, and wheel `METADATA` uses absolute PyPI-safe URLs.
+  3. Sdist bundles Rust sources (`Cargo.toml`, `Cargo.lock`, `crates/`), Python sources, `README.md`,
+     `README.pypi.md`, `CHANGELOG.md`, `RETRACTION.md`, and `docs/{QUICKSTART,PROFILES,SECURITY,AUTONOMY-LEASES}.md`.
   4. Fresh isolated venv in `/tmp` installs ONLY from the `.whl` (with `COWRIE_LIB`/`COWRIE_BIN`/
      `CARGO_TARGET_DIR` unset so bundled binaries inside `site-packages` MUST be used):
-     - `cowrie --help` & `cowrie --version` (`cowrie 1.3.0`)
-     - `python -c "import cowrie; print(cowrie.__version__)"` (`1.3.0`)
+     - `cowrie --help`, `cowrie lease --help`, `cowrie lease issue --help`, `cowrie verify-bundle --help`,
+       `cowrie mcp-proxy --help`, and `cowrie --version` (`cowrie 1.3.1`)
+     - `python -c "import cowrie; print(cowrie.__version__)"` (`1.3.1`)
      - `vllm.general_plugins` entry point visible via `importlib.metadata`
      - End-to-end `COWR` encode/verify/decode roundtrip + `S3` taint + Capability V2 + Profile E/C.
 """
@@ -31,7 +32,7 @@ import zipfile
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 WHEEL_DIR = Path(os.environ.get("WHEEL_DIR", "/tmp/cowrie-dist"))
-EXPECTED_VERSION = "1.3.0"
+EXPECTED_VERSION = "1.3.1"
 
 
 def _sha256_file(p: Path) -> str:
@@ -71,6 +72,9 @@ def main() -> int:
             assert req in names, f"Missing required wheel member: {req}"
         ep_txt = zf.read(f"cowrie_ai-{EXPECTED_VERSION}.dist-info/entry_points.txt").decode("utf-8")
         assert "[vllm.general_plugins]" in ep_txt and "cowrie_kv_connector" in ep_txt
+        meta_txt = zf.read(f"cowrie_ai-{EXPECTED_VERSION}.dist-info/METADATA").decode("utf-8")
+        assert f"https://raw.githubusercontent.com/Neumenon/cowrie/v{EXPECTED_VERSION}/docs/assets/cowrie-banner-dark.svg" in meta_txt
+        assert 'src="docs/assets/' not in meta_txt and 'href="SPEC.md"' not in meta_txt and "(docs/" not in meta_txt
 
     # 3. Inspect sdist contents
     with tarfile.open(sdist_path, "r:gz") as tf:
@@ -82,11 +86,14 @@ def main() -> int:
             "pyproject.toml",
             "setup.py",
             "README.md",
+            "README.pypi.md",
             "CHANGELOG.md",
+            "RETRACTION.md",
             "LICENSE",
             "docs/SECURITY.md",
             "docs/PROFILES.md",
             "docs/QUICKSTART.md",
+            "docs/AUTONOMY-LEASES.md",
             "crates/cowrie-core/src/lib.rs",
             "crates/cowrie-cli/src/main.rs",
             "python/cowrie/__init__.py",
@@ -118,10 +125,19 @@ def main() -> int:
             check=True,
         )
 
-        # 4a. `cowrie --help` & `cowrie --version`
+        # 4a. `cowrie --help`, subcommand `--help`, & `cowrie --version`
         help_out = subprocess.run([str(cowrie_bin), "--help"], cwd=td, env=clean_env, capture_output=True, text=True, check=True)
         combined_help = help_out.stdout + help_out.stderr
         assert f"cowrie {EXPECTED_VERSION}" in combined_help and "mcp-proxy" in combined_help
+        for sub_args in (
+            ["lease", "--help"],
+            ["lease", "issue", "--help"],
+            ["lease", "digest", "--help"],
+            ["lease", "rollback", "--help"],
+            ["verify-bundle", "--help"],
+            ["mcp-proxy", "--help"],
+        ):
+            subprocess.run([str(cowrie_bin), *sub_args], cwd=td, env=clean_env, capture_output=True, text=True, check=True)
         ver_out = subprocess.run([str(cowrie_bin), "--version"], cwd=td, env=clean_env, capture_output=True, text=True, check=True)
         assert ver_out.stdout.strip() == f"cowrie {EXPECTED_VERSION}"
 
@@ -129,7 +145,7 @@ def main() -> int:
         smoke_code = (
             "import importlib.metadata as md, json, os, time, cowrie\n"
             "print('VERSION=' + cowrie.__version__)\n"
-            "assert cowrie.__version__ == '1.3.0'\n"
+            f"assert cowrie.__version__ == '{EXPECTED_VERSION}'\n"
             "lib_path = cowrie._find_lib()\n"
             "print('BUNDLED_LIB=' + lib_path)\n"
             "assert 'site-packages' in lib_path and lib_path.endswith('libcowrie_core.so')\n"

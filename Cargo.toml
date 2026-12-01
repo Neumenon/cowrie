@@ -7,11 +7,11 @@ exclude = ["fuzz"]
 resolver = "2"
 
 [workspace.package]
-version = "1.3.0"
+version = "1.3.1"
 edition = "2021"
 license = "Apache-2.0"
 repository = "https://github.com/Neumenon/cowrie"
-homepage = "https://github.com/Neumenon/cowrie"
+homepage = "https://omenworks.dev/"
 readme = "README.md"
 keywords = ["ai", "kv-cache", "llm", "merkle", "security"]
 categories = ["encoding", "cryptography", "wasm"]

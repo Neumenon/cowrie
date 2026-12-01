@@ -25,7 +25,7 @@ import {
 import { DEFAULT_VIRTUALIZE_BYTES, runStdioMcpProxy } from "../mcp-proxy.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const PKG_VERSION = "1.3.0";
+const PKG_VERSION = "1.3.1";
 
 function isExecutableFile(p) {
   try {
@@ -147,6 +147,9 @@ async function main() {
       if (args[i] === "--") {
         sep = i + 1;
         break;
+      } else if (args[i] === "--help" || args[i] === "-h") {
+        usage();
+        return;
       } else if (args[i] === "--mode" && i + 1 < args.length) {
         mode = args[i + 1];
         if (mode !== "enforce" && mode !== "observe") {
@@ -215,7 +218,7 @@ async function main() {
 
   if (cmd === "mcp-config") {
     let client = "cursor";
-    let binMode = "npx";
+    let binMode = "cowrie";
     let modeArg = null;
     let virtualize = true;
     let trustAnn = false;
@@ -223,6 +226,7 @@ async function main() {
     let i = 1;
     while (i < args.length) {
       if (args[i] === "--") { sep = i + 1; break; }
+      else if (args[i] === "--help" || args[i] === "-h") { usage(); return; }
       else if (args[i] === "--client" && i + 1 < args.length) { client = args[i + 1]; i += 2; }
       else if (args[i] === "--bin" && i + 1 < args.length) { binMode = args[i + 1]; i += 2; }
       else if (args[i] === "--mode" && i + 1 < args.length) { modeArg = args[i + 1]; i += 2; }
@@ -235,10 +239,21 @@ async function main() {
       process.stderr.write("mcp-config requires `-- <server-name> <mcp_cmd> [args...]`\n");
       process.exit(2);
     }
+    if (binMode === "npx") {
+      process.stderr.write(
+        "Error: `--bin npx` is disabled while npm package `cowrie-ai` is unpublished (registry returns 404). " +
+          "Use `--bin cowrie` (installed via `pip install cowrie-ai`) or build `wasm/` from source.\n"
+      );
+      process.exit(2);
+    }
+    if (binMode !== "cowrie") {
+      process.stderr.write(`Unknown --bin '${binMode}' (expected cowrie)\n`);
+      process.exit(2);
+    }
     const serverName = args[sep];
     const targetCmd = args.slice(sep + 1);
-    const command = binMode === "cowrie" ? "cowrie" : "npx";
-    const proxyArgs = binMode === "cowrie" ? ["mcp-proxy"] : ["-y", "cowrie-ai", "mcp-proxy"];
+    const command = "cowrie";
+    const proxyArgs = ["mcp-proxy"];
     if (modeArg) proxyArgs.push("--mode", modeArg);
     if (virtualize) proxyArgs.push("--virtualize");
     if (trustAnn) proxyArgs.push("--trust-server-annotations");

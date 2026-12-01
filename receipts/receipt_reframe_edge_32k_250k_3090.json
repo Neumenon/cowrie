@@ -4,14 +4,14 @@
   "profile": "Profile E (Edge / Local Workstation)",
   "gpu": "NVIDIA GeForce RTX 3090 24 GB",
   "engine": "llama.cpp (prism-llama.cpp + cowrie_llama_statepage.hpp + libcowrie_core.so)",
-  "filesystem": "btrfs NVMe (/home/omen)",
+  "filesystem": "btrfs NVMe",
   "replica_count": 1,
   "baseline": "Cold full prefill + greedy decode (64 tok & 128-256 tok) vs Cowrie StatePage cold NVMe verified & warm verified restore",
   "sample": "13/13 cells across 4 models (32K, 64K, 128K, 250K)",
   "cells": [
     {
       "engine": "llama.cpp (cowrie_llama_statepage.hpp, RTX 3090 24GB, btrfs NVMe)",
-      "model_path": "/home/omen/.local/share/models/Qwen3.5-9B-Q4_K_M.gguf",
+      "model_path": "Qwen3.5-9B-Q4_K_M.gguf",
       "kv_quant": "q4",
       "n_ctx": 33280,
       "prefix_tokens": 32768,
@@ -64,7 +64,7 @@
     },
     {
       "engine": "llama.cpp (cowrie_llama_statepage.hpp, RTX 3090 24GB, btrfs NVMe)",
-      "model_path": "/home/omen/.local/share/models/Qwen3.5-9B-Q4_K_M.gguf",
+      "model_path": "Qwen3.5-9B-Q4_K_M.gguf",
       "kv_quant": "q4",
       "n_ctx": 66048,
       "prefix_tokens": 65536,
@@ -117,7 +117,7 @@
     },
     {
       "engine": "llama.cpp (cowrie_llama_statepage.hpp, RTX 3090 24GB, btrfs NVMe)",
-      "model_path": "/home/omen/.local/share/models/Qwen3.5-9B-Q4_K_M.gguf",
+      "model_path": "Qwen3.5-9B-Q4_K_M.gguf",
       "kv_quant": "q4",
       "n_ctx": 131584,
       "prefix_tokens": 131072,
@@ -170,7 +170,7 @@
     },
     {
       "engine": "llama.cpp (cowrie_llama_statepage.hpp, RTX 3090 24GB, btrfs NVMe)",
-      "model_path": "/home/omen/.local/share/models/Qwen3.5-9B-Q4_K_M.gguf",
+      "model_path": "Qwen3.5-9B-Q4_K_M.gguf",
       "kv_quant": "q4",
       "n_ctx": 250880,
       "prefix_tokens": 250000,
@@ -223,7 +223,7 @@
     },
     {
       "engine": "llama.cpp (cowrie_llama_statepage.hpp, RTX 3090 24GB, btrfs NVMe)",
-      "model_path": "/home/omen/bendweb-live/models/Qwen3.5-4B-Q4_K_M.gguf",
+      "model_path": "Qwen3.5-4B-Q4_K_M.gguf",
       "kv_quant": "q4",
       "n_ctx": 33280,
       "prefix_tokens": 32768,
@@ -276,7 +276,7 @@
     },
     {
       "engine": "llama.cpp (cowrie_llama_statepage.hpp, RTX 3090 24GB, btrfs NVMe)",
-      "model_path": "/home/omen/bendweb-live/models/Qwen3.5-4B-Q4_K_M.gguf",
+      "model_path": "Qwen3.5-4B-Q4_K_M.gguf",
       "kv_quant": "q4",
       "n_ctx": 131584,
       "prefix_tokens": 131072,
@@ -329,7 +329,7 @@
     },
     {
       "engine": "llama.cpp (cowrie_llama_statepage.hpp, RTX 3090 24GB, btrfs NVMe)",
-      "model_path": "/home/omen/bendweb-live/models/Qwen3.5-4B-Q4_K_M.gguf",
+      "model_path": "Qwen3.5-4B-Q4_K_M.gguf",
       "kv_quant": "q4",
       "n_ctx": 250880,
       "prefix_tokens": 250000,

@@ -1,17 +1,18 @@
-# CLOUD-LANE-01 (`EXP-04`): Live `vLLM 0.15+` + `CowrieKVConnectorV1` Colab Runbook
+# CLOUD-LANE-01 (`EXP-04`): Live `vLLM 0.15+` + `CowrieKVConnectorV1` Colab Runbook (Historical v1.2)
 
-**Notebook:** [`notebooks/EXP-04-cowrie-kv-connector.ipynb`](../notebooks/EXP-04-cowrie-kv-connector.ipynb)  
-**Adapter:** [`adapters/vllm/cowrie_kv_connector.py`](../adapters/vllm/cowrie_kv_connector.py)  
-**Audit gap addressed:** [`reports/cowrie-latest-claims-audit-2026-11-28.md`](../reports/cowrie-latest-claims-audit-2026-11-28.md) §4 (vLLM 0.15+ `vllm.general_plugins` auto-discovery, live `SupportsHMA` runtime verification, and cross-restart KV restore on datacenter HBM3 / Blackwell silicon).
+> **Historical v1.2 Runbook (2026-11-28) — superseded by `v1.3.1`:** This archival runbook records the pre-reframe `EXP-04` Colab probe (`VLLM_LAYOUT_VER=3`, `4K` context, `212 MB/s` legacy save path). In shipping `v1.3.1`, cloud KV StatePages (`Profile C`) are **hard-gated OFF below `32K` tokens (`64K` dense 8B) and OFF on `overlayfs`**, hybrid `MambaSpec` models scored `0/64` parity on V4 and remain **fail-closed**, and the pinned-slab V4 fast write path replaced the `212 MB/s` path. See [`docs/PROFILES.md`](../PROFILES.md), [`RETRACTION.md`](../../RETRACTION.md), and [`receipts/RUN-INDEX.md`](../../receipts/RUN-INDEX.md) for current `v1.3.1` contracts.
+
+**Notebook:** [`notebooks/EXP-04-cowrie-kv-connector.ipynb`](../../notebooks/EXP-04-cowrie-kv-connector.ipynb)  
+**Adapter:** [`adapters/vllm/cowrie_kv_connector.py`](../../adapters/vllm/cowrie_kv_connector.py)  
+**Audit gap addressed:** [`reports/cowrie-latest-claims-audit-2026-11-28.md`](../../reports/cowrie-latest-claims-audit-2026-11-28.md) §4 (vLLM 0.15+ `vllm.general_plugins` auto-discovery, live `SupportsHMA` runtime verification, and cross-restart KV restore on datacenter HBM3 / Blackwell silicon).
 
 ---
 
-## 1. Credit Pool & Zero-Paid-Spend Guardrails
+## 1. Compute Environment & Run Guardrails
 
 | Item | Specification |
 |---|---|
-| **Paying credit pool** | **Google AI Ultra — Google Colab Compute Units** (`2,000 CU/mo`, 90-day rollover up to `6,000 CU`). |
-| **Paid GCP / API spend** | **`$0.00`** — does **not** use the `$100/mo` Ultra GCP/API credit pool, Cloud Run, Compute Engine, or external GPU rentals. |
+| **Compute environment** | Single-GPU Google Colab Pro/Ultra runtime (H100 80GB or RTX PRO 6000 Blackwell 96GB). |
 | **External credentials required** | **None** — all four runnable Colab profiles are ungated on Hugging Face, and `COWRIE_HMAC_KEY` is generated ephemerally per run. |
 | **No-BF16 Colab rule** | **Zero runnable Colab profiles use BF16 weights** (enforced in code by `compute_memory_footprint`). |
 | **Idle-CU stop rule** | Call `google.colab.runtime.unassign()` (or **Runtime → Disconnect and delete runtime**) immediately after downloading `/tmp/cowrie_exp04_receipt.json`. |
@@ -25,7 +26,7 @@
 Every profile runs the **exact same benchmark configuration** (`max_model_len=8192`, `gpu_memory_utilization=0.90`, `PROMPT_ROWS=120`, `DECODE_MAX_TOKENS=64`, identical 3-corpus Store→Teardown→Restore protocol) so TTFT, tokens/s, KV hit rate, and connector counters are directly comparable across models. Cell 1 prints every profile's parameter count and computed weight footprint; Cell 4 (`exp04-gpu-preflight`) queries `nvidia-smi` total/free VRAM + compute capability and **rejects any profile that cannot fit before downloading or loading weights**.
 
 | # | Profile Key | Hugging Face Repo ID | Provenance | Exact / Total Params (Active) | Checkpoint Precision | Computed Raw Weight Footprint | Est. Loaded (Weights + Overhead) | Min Required VRAM (incl. `8 GiB` Min KV) | Projected KV Headroom (H100 `79.6 GiB` / Blackwell `96 GiB`) |
-|---:|---|---|---|---:|---|---:|---:|---:|---|
+|---:|---|---|---|---|---|---|
 | 1 | **`qwen3.8-27b-fp8`** *(DEFAULT)* | `Qwen/Qwen3.8-27B-FP8` | Official FP8 | `27,781,427,952` (`27.78B`) | `F8_E4M3` (`1.0 B/param`) | **`25.87 GiB`** (`27.78 GB`) | `30.87 GiB` (`+5.0 GiB`) | **`38.87 GiB`** | `40.77 GiB` / `55.53 GiB` |
 | 2 | **`qwen3.6-27b-fp8`** | `Qwen/Qwen3.6-27B-FP8` | Official FP8 | `27,800,000,000` (`27.80B`) | `F8_E4M3` (`1.0 B/param`) | **`25.89 GiB`** (`27.80 GB`) | `30.89 GiB` (`+5.0 GiB`) | **`38.89 GiB`** | `40.75 GiB` / `55.51 GiB` |
 | 3 | **`inkling-2-mini`** | `thinkingmachines/Inkling-2-Mini` | Official pre-quantized *(do not convert)* | `26,388,646,440` (`~3B` active, looped MoE) | Mixed `U8`/`F8_E4M3` (`24.49B`) + `1.9B` `BF16` | **`26.35 GiB`** (`28.29 GB` conservative upper bound) | `30.35 GiB` (`+4.0 GiB`) | **`38.35 GiB`** | `41.29 GiB` / `56.05 GiB` |
@@ -37,26 +38,26 @@ Every profile runs the **exact same benchmark configuration** (`max_model_len=81
 > - **Hardware FP8 gate (`sm_89+`):** Profiles 1–3 (`qwen3.8-27b-fp8`, `qwen3.6-27b-fp8`, `inkling-2-mini`) require native FP8 hardware (`sm_89+`: Hopper H100 `sm_90` or Blackwell RTX PRO 6000 `sm_120`); Cell 4 rejects older GPUs (`T4 sm_75`, `A100 sm_80`) before download.
 > - **Hybrid / MLA KV cache gate (live-verified on RTX PRO 6000 Blackwell):** `GLM-4.7-Flash-AWQ` uses single-group Multi-head Latent Attention (MLA) and is **live-verified paired A/B PASS** (`vLLM 0.34.0`, `1.607×` post-restart TTFT vs native, `64/64` greedy parity). By contrast, all three hybrid models hit `CowrieKVConnectorV1`'s **intentional `VLLM_LAYOUT_VER=3` fail-closed gate** (not Cowrie defects — see §5.1): `Qwen/Qwen3.6-27B-FP8` & `Qwen/Qwen3.8-27B-FP8` (`Qwen3_5ForConditionalGeneration`, `4` groups / `64` tensors: `48` `MambaSpec` `(1017, 1, 1, 3207168)` `uint8` + `16` `FullAttentionSpec` `(1017, 4, 832, 512)` `bf16`), and `thinkingmachines/Inkling-2-Mini` (`Inkling2LoopForConditionalGeneration`, requires `vLLM >= 0.35.0`/nightly, `12` groups / `96` tensors: `48` `conv_state` `(31232, 8, 16, 1024)` `bf16` + `48` SWA/Full `attn` `(31232, 8, 64, 256)` `bf16`).
 
-### B. Excluded / Post-EIN Multi-GPU Targets (**NOT** Colab Profiles)
+### B. Excluded Multi-GPU Targets (**NOT** Single-GPU Colab Profiles)
 
 These models are **never** included in `notebooks/EXP-04-cowrie-kv-connector.ipynb`:
 
 | Hugging Face Repo ID | Exact / Total Params | Why Excluded from Colab | Target Environment |
 |---|---:|---|---|
 | **`zai-org/GLM-4.7-Flash`** | `~31,000,000,000` | Official checkpoint is **BF16-only (`~62 GB`)**; no official quantized build exists yet (Colab lane uses community `cyankiwi/GLM-4.7-Flash-AWQ-4bit` instead). | Excluded from Colab (BF16-only) |
-| **`zai-org/GLM-5.3-Flash`** | `321,323,031,390` | **`299.26 GiB`** raw FP8 (`3.74×` single H100 80GB) / **`598.51 GiB`** raw BF16. | **`8× H100 80GB` post-EIN target only** |
-| **`deepseek-ai/DeepSeek-V4.1-Flash-1017`** | `763,205,315,794` | **`710.79 GiB`** raw FP8 (`8.88×` single H100 80GB; exceeds even `8× H100 80GB` `640 GiB`) / **`1,421.58 GiB`** raw BF16. | **`8× H200 141GB` / multi-node H100 post-EIN target only** |
+| **`zai-org/GLM-5.3-Flash`** | `321,323,031,390` | **`299.26 GiB`** raw FP8 (`3.74×` single H100 80GB) / **`598.51 GiB`** raw BF16. | **`8× H100 80GB` multi-GPU cluster target only** |
+| **`deepseek-ai/DeepSeek-V4.1-Flash-1017`** | `763,205,315,794` | **`710.79 GiB`** raw FP8 (`8.88×` single H100 80GB; exceeds even `8× H100 80GB` `640 GiB`) / **`1,421.58 GiB`** raw BF16. | **`8× H200 141GB` / multi-node H100 cluster target only** |
 
 ---
 
 ## 3. Colab Hardware Profiles, Expected Runtime & Cost in Compute Units
 
-Burn rates come from the late-2026 Google AI Ultra resource audit (`2026-11-ultra-aeo-monetization-plan.md`). H100 wall times and fresh-VM CU totals remain **pre-execution estimates** (H100 is **not measured**). On a warm RTX PRO 6000 Blackwell VM (`exp04-ab`, weights cached), the complete 4-subprocess **paired A/B** `glm-4.7-flash-awq` run (`SupportsHMA` proof + ARM A Store/Restore + ARM B Store/Restore + parity gates + unified receipt) completed in **`~2.5 min`**.
+H100 wall times and fresh-VM runtime totals remain **pre-execution estimates** (H100 is **not measured**). On a warm RTX PRO 6000 Blackwell VM (`exp04-ab`, weights cached), the complete 4-subprocess **paired A/B** `glm-4.7-flash-awq` run (`SupportsHMA` proof + ARM A Store/Restore + ARM B Store/Restore + parity gates + unified receipt) completed in **`~2.5 min`**.
 
-| Colab Ultra Profile | GPU / Arch / VRAM | Burn Rate (Est.) | Active Colab Models | Est. Wall Time (Fresh VM, 1 Profile) | Est. Cost per Profile (CU) | Share of 2,000 CU/mo Pool |
-|---|---|---:|---|---:|---:|---:|
-| **Primary** | NVIDIA **H100 80GB** HBM3 (`sm_90`) | `~18.0 CU/hr` | All 4 quantized profiles (`qwen3.8-27b-fp8` default) — **not measured** | `8 – 15 min` | **`2.4 – 4.5 CU`** | `0.12% – 0.23%` |
-| **Blackwell Variant** | NVIDIA **RTX PRO 6000 Blackwell 96GB** (`sm_120`, G4) | `~8.9 CU/hr` | `glm-4.7-flash-awq` **VERIFIED PAIRED A/B PASS**; `qwen3.8-27b-fp8`, `qwen3.6-27b-fp8`, `inkling-2-mini` **PROBED — FAIL-CLOSED (`layout_ver=3` gate)** | `8 – 15 min` fresh (`~2.5 min` warm A/B) | **`1.2 – 2.2 CU`** fresh (`~0.37 CU` warm A/B) | `0.06% – 0.11%` |
+| Colab Profile | GPU / Arch / VRAM | Active Colab Models | Est. Wall Time (Fresh VM, 1 Profile) |
+|---|---|---|---|
+| **Primary** | NVIDIA **H100 80GB** HBM3 (`sm_90`) | All 4 quantized profiles (`qwen3.8-27b-fp8` default) — **not measured** | `8 – 15 min` |
+| **Blackwell Variant** | NVIDIA **RTX PRO 6000 Blackwell 96GB** (`sm_120`, G4) | `glm-4.7-flash-awq` **VERIFIED PAIRED A/B PASS**; `qwen3.8-27b-fp8`, `qwen3.6-27b-fp8`, `inkling-2-mini` **PROBED — FAIL-CLOSED (`layout_ver=3` gate)** | `8 – 15 min` fresh (`~2.5 min` warm A/B) |
 
 ### Estimated Phase Breakdown (Fresh Colab VM, 1 Profile)
 1. `pip install -U vllm>=0.15.0` + minimal `rustup` + `cowrie-ai` Rust release build: **~3–6 min** (`0–1 min` on subsequent profiles in the same VM).
@@ -68,10 +69,10 @@ Burn rates come from the late-2026 Google AI Ultra resource audit (`2026-11-ultr
 ## 4. Exact Run Steps
 
 ### Prerequisites
-- Push `feat/cloud-lane-01` to `https://github.com/Neumenon/cowrie` (or merge into `main`), or upload the checkout to `/content/cowrie` in Colab (Cell 5 auto-detects `/content/cowrie`).
+- Clone `https://github.com/Neumenon/cowrie` (`main`) or upload the checkout to `/content/cowrie` in Colab (Cell 5 auto-detects `/content/cowrie`).
 
 ### Step-by-Step (Colab Web UI or Official Colab VS Code Extension)
-1. Open [`notebooks/EXP-04-cowrie-kv-connector.ipynb`](../notebooks/EXP-04-cowrie-kv-connector.ipynb) in Google Colab (Google AI Ultra account).
+1. Open [`notebooks/EXP-04-cowrie-kv-connector.ipynb`](../../notebooks/EXP-04-cowrie-kv-connector.ipynb) in Google Colab (single-GPU H100 or Blackwell runtime).
 2. Select runtime: **Runtime → Change runtime type → H100** (or **RTX PRO 6000 Blackwell / G4**).
 3. *(Optional profile switch — zero edits needed for default `qwen3.8-27b-fp8`):*
    - Set `MODEL_PROFILE` (or `EXP04_MODEL_PROFILE`) to one of: `"qwen3.8-27b-fp8"`, `"qwen3.6-27b-fp8"`, `"inkling-2-mini"`, `"glm-4.7-flash-awq"`.
@@ -86,8 +87,8 @@ Burn rates come from the late-2026 Google AI Ultra resource audit (`2026-11-ultr
 
 ## 5. Measurement Status — Paired A/B & Roster KV Probes (Live RTX PRO 6000 Blackwell + Local)
 
-**Verified Paired A/B Receipt (`glm-4.7-flash-awq`, NVIDIA RTX PRO 6000 Blackwell `95.59 GiB`, `sm_120`, vLLM `0.34.0`, `max_model_len=8192`, `gpu_memory_utilization=0.90`, `seed=42`, `enforce_eager=True`):** [`receipts/receipt_exp04_rtx_pro_6000_blackwell_glm47_awq_2026-11-28.json`](../receipts/receipt_exp04_rtx_pro_6000_blackwell_glm47_awq_2026-11-28.json).  
-**Empirical Roster KV-Group & Tensor-Shape Probe Receipt (`qwen3.6-27b-fp8`, `inkling-2-mini`, `qwen3.8-27b-fp8`, `glm-4.7-flash-awq`):** [`receipts/receipt_exp04_roster_kv_probes_blackwell_2026-11-28.json`](../receipts/receipt_exp04_roster_kv_probes_blackwell_2026-11-28.json).  
+**Verified Paired A/B Receipt (`glm-4.7-flash-awq`, NVIDIA RTX PRO 6000 Blackwell `95.59 GiB`, `sm_120`, vLLM `0.34.0`, `max_model_len=8192`, `gpu_memory_utilization=0.90`, `seed=42`, `enforce_eager=True`):** [`receipts/receipt_exp04_rtx_pro_6000_blackwell_glm47_awq_2026-11-28.json`](../../receipts/receipt_exp04_rtx_pro_6000_blackwell_glm47_awq_2026-11-28.json).  
+**Empirical Roster KV-Group & Tensor-Shape Probe Receipt (`qwen3.6-27b-fp8`, `inkling-2-mini`, `qwen3.8-27b-fp8`, `glm-4.7-flash-awq`):** [`receipts/receipt_exp04_roster_kv_probes_blackwell_2026-11-28.json`](../../receipts/receipt_exp04_roster_kv_probes_blackwell_2026-11-28.json).  
 All **H100 80GB** metrics remain **`not measured`**; paired A/B latency metrics for `qwen3.8-27b-fp8`, `qwen3.6-27b-fp8`, and `inkling-2-mini` remain **`not measured`** because all three hit the intentional `VLLM_LAYOUT_VER=3` fail-closed gate (§5.1).
 
 ### Paired A/B Comparison: `cyankiwi/GLM-4.7-Flash-AWQ-4bit` (`Cowrie` vs `Native Prefix Cache`, Across OS Process Restart)
@@ -120,7 +121,7 @@ All **H100 80GB** metrics remain **`not measured`**; paired A/B latency metrics 
 
 | Metric | Local Workstation | `qwen3.8-27b-fp8` (Blackwell) | `qwen3.6-27b-fp8` (Blackwell) | `inkling-2-mini` (Blackwell) | `glm-4.7-flash-awq` (Blackwell paired A/B) |
 |---|---|---|---|---|---|
-| `vLLM` version & model load | not measured | `vLLM 0.34.0` loaded | `vLLM 0.34.0` loaded (`28.42 GiB`) | `vLLM 0.34.0` unsupported (`inkling2_loop`); **`vLLM 0.34.1rc1.dev331` nightly** loaded (`18.24 GiB`, `language_model_only=True`) | **PASS** (`vLLM 0.34.0`, `17.73 GiB`) |
+| `vLLM` version & model load | not measured | `vLLM 0.34.0` loaded | `vLLM 0.34.0` loaded (`28.42 GiB`) | `vLLM 0.34.0` unsupported (`inkling2_loop`); **`vLLM 0.34.1rc1.dev331` nightly** loaded (`18.24 GiB`, `language_model_only=True`) | **PASS** (`vLLM 0.34.0`, `17.23 GiB` computed) |
 | `SupportsHMA` runtime (`issubclass` + live) | mock unit test (`6/6`) | verified (`True`) | verified (`True`) | verified (`True`) | **PASS** (`native=True`, `issubclass=True`, `all_supports_hma=True`) |
 | KV cache groups & registered tensors | unit-tested (`GQA`, `MLA`, hybrid fail-closed) | `4` groups / `64` tensors (same `Qwen3_5` arch) | **`4` groups / `64` tensors** (`48` `MambaSpec` `(1017, 1, 1, 3207168)` `uint8` + `16` `FullAttentionSpec` `(1017, 4, 832, 512)` `bf16`) | **`12` groups / `96` tensors** (`48` `conv_state` `(31232, 8, 16, 1024)` `bf16` + `48` SWA/Full `attn` `(31232, 8, 64, 256)` `bf16`) | **`1` group / `47` tensors** (`mla`, `(19541, 1, 64, 576)` `bf16`, `block_size=64`) |
 | `VLLM_LAYOUT_VER=3` connector verdict | unit-tested | **FAIL-CLOSED (`layout_ver=3` gate)** | **FAIL-CLOSED (`layout_ver=3` gate)** | **FAIL-CLOSED (`layout_ver=3` gate)** | **PASS** |
@@ -129,7 +130,7 @@ All **H100 80GB** metrics remain **`not measured`**; paired A/B latency metrics 
 
 ### 5.1 Empirical KV-Cache Group Enumeration & `VLLM_LAYOUT_VER=3` Fail-Closed Gates (Not Cowrie Defects)
 
-Every hybrid model in the roster was brought up on live RTX PRO 6000 Blackwell (`sm_120`) silicon until vLLM allocated its real GPU KV cache tensors and passed them into `register_kv_caches` (verbatim dumps in [`receipts/receipt_exp04_roster_kv_probes_blackwell_2026-11-28.json`](../receipts/receipt_exp04_roster_kv_probes_blackwell_2026-11-28.json)):
+Every hybrid model in the roster was brought up on live RTX PRO 6000 Blackwell (`sm_120`) silicon until vLLM allocated its real GPU KV cache tensors and passed them into `register_kv_caches` (verbatim dumps in [`receipts/receipt_exp04_roster_kv_probes_blackwell_2026-11-28.json`](../../receipts/receipt_exp04_roster_kv_probes_blackwell_2026-11-28.json)):
 
 #### A. `Qwen/Qwen3.6-27B-FP8` (and `Qwen/Qwen3.8-27B-FP8`) — `Qwen3_5ForConditionalGeneration` (`vLLM 0.34.0`)
 - **Weights loaded:** `28.42 GiB` (`FP8`), `num_blocks = 1,017`, `block_size = 832`, `mamba_cache_mode = "align"`, `page_size_bytes = 3,407,872 B` (`3.25 MiB` per block per layer), `64` tensors across **`4` KV cache groups**:
@@ -155,7 +156,7 @@ Every hybrid model in the roster was brought up on live RTX PRO 6000 Blackwell (
 - **Why `VLLM_LAYOUT_VER=3` cannot page it:** (1) `12` heterogeneous groups across virtual loop-pass layer names (`.pass1`, `.pass2`); (2) mixed per-group block sizes (`16` for `conv_state` vs `64` for `attn`) sharing `256 KiB` pages; (3) `48` short-convolution recurrent state caches `(31232, 8, 16, 1024)`; (4) sliding-window eviction (`sliding_window=1024`, max `16` active tail blocks) on 40 SWA layers alongside full-context KV on 8 global layers; (5) `LBNHC` folded-KV GQA `(31232, 8, 64, 256)`.
 
 #### C. Concrete `VLLM_LAYOUT_VER=4` Specification
-All three gated models (`Qwen3.8`, `Qwen3.6`, `Inkling-2-Mini`) are cleanly unblocked by a single unified `VLLM_LAYOUT_VER=4` wire format:
+*(Historical pre-reframe design proposal; in `v1.3.1` testing, `MambaSpec` hybrids scored `0/64` parity on V4 and remain **fail-closed** pending exact vLLM recurrent-state slot export — see `RETRACTION.md` and `receipts/RUN-INDEX.md`.)* Proposed `VLLM_LAYOUT_VER=4` design elements:
 1. **Multi-group `block_ids[group_idx]` tracking** across arbitrary `kv_cache_groups` (including looped virtual layer names `.pass1`/`.pass2`).
 2. **Per-group page/block-size & stride accounting** (e.g., `block_size=16` vs `64` on `Inkling-2-Mini`, `block_size=832` and padded `3,407,872 B` stride vs `3,207,168 B` active slice on `Qwen3.6`/`Qwen3.8`, and `sliding_window` tail-only persistence for SWA groups).
 3. **`MambaSpec` (`mamba_cache_mode="align"`) & `conv_state` recurrent checkpoint persistence** storing fixed-size packed recurrent state per aligned prefix boundary instead of per-token slices.
@@ -163,7 +164,7 @@ All three gated models (`Qwen3.8`, `Qwen3.6`, `Inkling-2-Mini`) are cleanly unbl
 
 ### 5.2 Save-vs-Recompute Economics & Per-Model Shipping Verdict
 
-Measured directly from [`receipts/receipt_exp04_rtx_pro_6000_blackwell_glm47_awq_2026-11-28.json`](../receipts/receipt_exp04_rtx_pro_6000_blackwell_glm47_awq_2026-11-28.json) (`cyankiwi/GLM-4.7-Flash-AWQ-4bit`, `12,544` cached tokens across `3` shards = `679,182,336 B` payload on RTX PRO 6000 Blackwell):
+Measured directly from [`receipts/receipt_exp04_rtx_pro_6000_blackwell_glm47_awq_2026-11-28.json`](../../receipts/receipt_exp04_rtx_pro_6000_blackwell_glm47_awq_2026-11-28.json) (`cyankiwi/GLM-4.7-Flash-AWQ-4bit`, `12,544` cached tokens across `3` shards = `679,182,336 B` payload on RTX PRO 6000 Blackwell):
 
 | Economic Quantity | Measured / Derived Value | Basis |
 |---|---:|---|
@@ -183,14 +184,14 @@ Measured directly from [`receipts/receipt_exp04_rtx_pro_6000_blackwell_glm47_awq
 - **`thinkingmachines/Inkling-2-Mini`:** **Not shippable today** (requires `vLLM >= 0.35.0` + `layout_ver=4` + fast save path). Once those land, its asymptotic long-context KV footprint is highly favorable: only `8` global attention layers grow linearly (`~32.77 KB/token`), while `40` SWA layers cap at `167.77 MB` and `48` `conv_state` layers cap at `12.58 MB`.
 
 #### Concrete Save-Path Engineering Fixes to Reach `2–3` Reuse Break-Even
-Code inspection of [`adapters/vllm/cowrie_kv_connector.py`](../adapters/vllm/cowrie_kv_connector.py) and [`crates/cowrie-core/src/shard.rs`](../crates/cowrie-core/src/shard.rs) identifies three exact bottlenecks causing the `212 MB/s` cap and `+166 ms` cold TTFT tax:
+Code inspection of [`adapters/vllm/cowrie_kv_connector.py`](../../adapters/vllm/cowrie_kv_connector.py) and [`crates/cowrie-core/src/shard.rs`](../../crates/cowrie-core/src/shard.rs) identifies three exact bottlenecks causing the `212 MB/s` cap and `+166 ms` cold TTFT tax:
 1. **Eliminate 47 blocking stream syncs + 2 redundant 226 MB host-RAM copies** (`cowrie_kv_connector.py:981-1001, 1056-1058`): Currently `save_kv_layer` allocates a GPU slice and calls synchronous `.contiguous().cpu()` 47 times, then `wait_for_save` copies all 226 MB again in `torch.stack(...).contiguous()` and a **third** time in `.numpy().tobytes()` — even though `cowrie.save_statepage` (`python/cowrie/__init__.py:382-384`) already accepts a zero-copy writable C-contiguous `memoryview`. Pre-allocating one **pinned host slab** `(n_layers, num_tokens, dim)` per store request, copying each layer asynchronously (`non_blocking=True`) on a dedicated CUDA copy stream into `slab[layer_idx]` (1 event sync in `wait_for_save` instead of 47 stream stalls), and passing `memoryview(slab.view(uint8).numpy())` directly to Rust cuts foreground cold TTFT tax from `+166 ms` to `<=15 ms` and removes `452 MB` of CPU `memcpy` per shard.
 2. **Add opt-in non-`fsync` cache durability mode (`durable=False`)** (`crates/cowrie-core/src/shard.rs:705, 720-723`): `save_statepage_atomic_ext` unconditionally invokes `f.sync_all()` + parent directory `fsync` per shard, which caps Colab overlayfs/network disk writes at `~212 MB/s` while reads hit Linux page cache at `6.9 GB/s`. Unlike a WAL, a KV cache is safely reconstructible on power loss — atomic temp-file + `rename` already prevents torn reads without blocking on `fsync`.
 3. **Pipeline parallel 4 MiB SHA-NI Merkle hashing with batched writes:** Overlap `sha256_parallel_merkle` leaf hashing across chunks as pinned layer groups complete and batch multi-request persistence on local NVMe. Together, these changes target **`3,000–6,000 MB/s` save throughput** (`~110–225 ms` total for `679 MB`) and `<=15 ms` foreground TTFT tax, dropping total write amortization from `~52` restores to **`~2–3` warm restores**.
 
 ### 5.3 vLLM `0.34.0` Portable Connector Fixes (Verified Against Installed vLLM Source)
 
-All vLLM `0.34.0` fixes in [`adapters/vllm/cowrie_kv_connector.py`](../adapters/vllm/cowrie_kv_connector.py) are guarded by runtime capability rather than version strings so vLLM `0.15+` through `0.34+` remain supported:
+All vLLM `0.34.0` fixes in [`adapters/vllm/cowrie_kv_connector.py`](../../adapters/vllm/cowrie_kv_connector.py) are guarded by runtime capability rather than version strings so vLLM `0.15+` through `0.34+` remain supported:
 
 1. **`CachedRequestData` without `resumed_req_ids`** (`vllm/v1/core/sched/output.py`): `build_connector_meta` checks `resumed_ids = getattr(cached_reqs, "resumed_req_ids", None)` and falls back to `req_id in self._requests_need_load` when `resumed_req_ids` is absent.
 2. **Per-layer dict / speculative list `attn_metadata`** (`vllm/model_executor/layers/attention/attention.py`): `_is_mla_metadata` walks `dict[str, AttentionMetadata]`, `list`/`tuple`, and single metadata objects to detect `MLACommonMetadata` / `*MLA*` backends.

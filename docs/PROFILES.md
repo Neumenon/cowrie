@@ -1,18 +1,18 @@
-# Cowrie Deployment Profiles (`Profile E` vs `Profile C`, `v1.3.0`)
+# Cowrie Deployment Profiles (`Profile E` vs `Profile C`, `v1.3.1`)
 
-Empirical benchmarking across `32K–250K` contexts, dense and MoE models (`8B` to `110.5B`), and local `btrfs` vs cloud `overlayfs`/`/dev/shm` filesystems showed that **edge workstations** and **multi-tenant cloud servers** have opposite I/O, caching, and latency regimes.
+Empirical benchmarking across `32K–250K` contexts, dense and MoE models (`8B` to `110.5B`), and local `btrfs` vs cloud `overlayfs`/`/dev/shm` filesystems showed that **edge workstations** and **single-node multi-tenant cloud servers** have opposite I/O, caching, and latency regimes.
 
-Cowrie `v1.3.0` (`pip install cowrie-ai==1.3.0`; [GitHub Release `v1.3.0`](https://github.com/Neumenon/cowrie/releases/tag/v1.3.0)) ships one shared canonical core (`COWR`, `0x80` taint, Capability V2, Autonomy Leases `COWRIE_LEASE_V1`, fail-closed `verify_hash=True`, `A2-Split`, `S3` capsules) with two explicit deployment presets in `cowrie.profiles`: **Profile E (Edge)** and **Profile C (Cloud)**.
+Cowrie `v1.3.1` (`pip install cowrie-ai==1.3.1`; [GitHub Release `v1.3.1`](https://github.com/Neumenon/cowrie/releases/tag/v1.3.1)) ships one shared canonical core (`COWR`, `0x80` taint, Capability V2, Autonomy Leases `COWRIE_LEASE_V1`, fail-closed `verify_hash=True`, `A2-Split`, `S3` capsules) with two explicit deployment presets in `cowrie.profiles`: **Profile E (Edge)** and **Profile C (Cloud)**.
 
-- **`A2-Split` (both profiles):** `98.2%–100%` KV hit across 5 models, `0 B` KV written, `0` extra turns ([`receipt_exp_b2_a2_multi_engine.json`](../receipts/receipt_exp_b2_a2_multi_engine.json)).
+- **`A2-Split` (both profiles):** `98.2%–100.0%` syntactic KV hit (`85.1%–99.1%` with volatile `request_ts` trailer split) across 5 models, `0 B` KV written, `0` extra turns ([`receipt_exp_b2_a2_multi_engine.json`](../receipts/receipt_exp_b2_a2_multi_engine.json), [`receipt_exp_a3_canonical_prefix.json`](../receipts/receipt_exp_a3_canonical_prefix.json)).
 - **Profile E StatePages (`32K–250K`, RTX 3090 `llama.cpp`):** `12.1× → 59.0×` cold E2E-64, `73×` warm (`100%` parity).
-- **Profile C StatePages (`32K`, Blackwell `vLLM 0.34.0` V4, `/dev/shm`):** 70B dense `5.91×` E2E (`64/64`), `GLM-4.5-Air` `3.30×`, `Mixtral` `3.15×` (`64/64`), `Qwen3.5-35B-A3B` `1.30×` at 32K and **fail-closed** (`MambaSpec`).
+- **Profile C StatePages (`32K`, Blackwell `vLLM 0.34.0` V4, `/dev/shm`):** 70B dense `5.91×` E2E (`64/64`), `GLM-4.5-Air` `3.30×` (`3/3` QA; `46/64` AWQ nondet, native `1/64`), `Mixtral` `3.15×` (`64/64`), `Qwen3.5-35B-A3B` `1.30×` at 32K and **fail-closed** (`MambaSpec`).
 
 ---
 
 ## Profile Comparison
 
-| Setting / Gate | Profile E (`edge`) — Local Workstation | Profile C (`cloud`) — Multi-Tenant Serving |
+| Setting / Gate | Profile E (`edge`) — Local Workstation | Profile C (`cloud`) — Single-Node Multi-Tenant Serving |
 |---|---|---|
 | **Security verification (`verify_hash`)** | **Always ON** (cannot be disabled) | **Always ON** (cannot be disabled) |
 | **Capability tokens** | `COWRIE_CAP_V2` + durable `CWNL0002` nonce ledger | `COWRIE_CAP_V2` + `StatelessChallengeVerifier` (or Durable Object / durable ledger) |
@@ -44,7 +44,7 @@ export COWRIE_VIRTUALIZE_BYTES=16384
 export COWRIE_MAX_CAP_TTL_SECS=300
 ```
 
-### Profile C (Cloud / Multi-Tenant Serving)
+### Profile C (Cloud / Single-Node Multi-Tenant Serving)
 ```bash
 export COWRIE_PROFILE=cloud
 export COWRIE_VERIFY_HASH=1

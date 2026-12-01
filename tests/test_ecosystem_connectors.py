@@ -362,7 +362,27 @@ def test_native_and_wasm_mcp_proxy_cli() -> None:
     # --version / --help exit 0
     for cmd in ([str(native_bin), "--version"], ["node", str(wasm_cli), "--wasm", "--version"]):
         r = subprocess.run(cmd, capture_output=True, text=True, check=True)
-        assert "cowrie 1.3.0" in r.stdout
+        assert "cowrie 1.3.1" in r.stdout
+
+    # Subcommand --help exits 0 on native and wasm CLIs
+    for cmd in (
+        [str(native_bin), "mcp-proxy", "--help"],
+        [str(native_bin), "mcp-config", "--help"],
+        [str(native_bin), "verify-bundle", "--help"],
+        [str(native_bin), "lease", "issue", "--help"],
+        ["node", str(wasm_cli), "--wasm", "mcp-proxy", "--help"],
+        ["node", str(wasm_cli), "--wasm", "mcp-config", "--help"],
+    ):
+        rh = subprocess.run(cmd, capture_output=True, text=True, check=False)
+        assert rh.returncode == 0, f"{cmd} exited {rh.returncode}: {rh.stdout}{rh.stderr}"
+
+    # mcp-config --bin npx refuses while npm cowrie-ai is unpublished
+    for cmd in (
+        [str(native_bin), "mcp-config", "--bin", "npx", "--", "fs", "echo", "hi"],
+        ["node", str(wasm_cli), "--wasm", "mcp-config", "--bin", "npx", "--", "fs", "echo", "hi"],
+    ):
+        rn = subprocess.run(cmd, capture_output=True, text=True, check=False)
+        assert rn.returncode != 0 and "unpublished" in rn.stderr.lower(), f"{cmd} did not refuse: {rn.stdout}{rn.stderr}"
 
     # mcp-config outputs valid JSON for cursor & CLI for claude-code
     r_cfg = subprocess.run(

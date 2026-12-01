@@ -46,13 +46,35 @@ use cowrie_core::trust::{
 #[cfg(unix)]
 use cowrie_core::wal::WalStore;
 
+fn verify_bundle_usage() {
+    println!(
+        "Usage:\n\
+         \x20 cowrie verify-bundle <bundle.cwrf> --root-key (<64-hex>|<path.pub>) [--expected-merkle <68-hex>]"
+    );
+}
+
+fn mcp_proxy_usage() {
+    println!(
+        "Usage:\n\
+         \x20 cowrie mcp-proxy [--mode enforce|observe] [--owner-pubkey <64-hex>] [--lease <lease.json>] [--lease-pubkey <64-hex|path.pub>] [--high-risk-pubkey <64-hex|path.pub>] [--workspace-root <dir>] [--lease-state-dir <dir>] [--revocations <path>] [--require-lease] [--max-snapshot-bytes <N>] [--session-id <id>] [--destination <aud>] [--nonce-ledger <path>] [--max-cap-ttl <secs>] [--allow-secret-path <path>] [--audit-wal <path.cwwal>] [--policy <policy.json>] [--virtualize | --virtualize-bytes <N>] [--quiet] -- <mcp_cmd> [args...]"
+    );
+}
+
+fn mcp_config_usage() {
+    println!(
+        "Usage:\n\
+         \x20 cowrie mcp-config [--client claude-code|claude-desktop|cursor] [--bin cowrie] [--mode enforce|observe] [--virtualize | --virtualize-bytes <N>] [--policy <path>] [--audit-wal <path>] -- <server-name> <mcp_cmd> [args...]\n\
+         Note: '--bin npx' is disabled while npm package 'cowrie-ai' is unpublished; install via 'pip install cowrie-ai' and use '--bin cowrie'."
+    );
+}
+
 fn usage() {
     eprintln!(
         "cowrie {} (Cowrie v1.3 CLI, Provenance Container, Capability-Gated & Lease-Enforced MCP Proxy)\n\
          Usage:\n\
          \x20 cowrie mcp-proxy [--mode enforce|observe] [--owner-pubkey <64-hex>] [--lease <lease.json>] [--lease-pubkey <64-hex|path.pub>] [--high-risk-pubkey <64-hex|path.pub>] [--workspace-root <dir>] [--lease-state-dir <dir>] [--revocations <path>] [--require-lease] [--max-snapshot-bytes <N>] [--session-id <id>] [--destination <aud>] [--nonce-ledger <path>] [--max-cap-ttl <secs>] [--allow-secret-path <path>] [--audit-wal <path.cwwal>] [--policy <policy.json>] [--virtualize | --virtualize-bytes <N>] [--quiet] -- <mcp_cmd> [args...]\n\
          \x20 cowrie lease <issue|verify|revoke|digest|rollback> [options...]\n\
-         \x20 cowrie mcp-config [--client claude-code|claude-desktop|cursor] [--bin cowrie|npx] [--mode enforce|observe] [--virtualize | --virtualize-bytes <N>] [--policy <path>] [--audit-wal <path>] -- <server-name> <mcp_cmd> [args...]\n\
+         \x20 cowrie mcp-config [--client claude-code|claude-desktop|cursor] [--bin cowrie] [--mode enforce|observe] [--virtualize | --virtualize-bytes <N>] [--policy <path>] [--audit-wal <path>] -- <server-name> <mcp_cmd> [args...]\n\
          \x20 cowrie pack <in.json> <out.cowrie> [--auth policy|verified|untrusted|synth] [--raw]\n\
          \x20 cowrie pack-batch <out.cowrie> [--auth ...] (--jsonl <in.jsonl> | <in1.json> [<in2.json> ...])\n\
          \x20 cowrie inspect <file.cowrie>\n\
@@ -2331,6 +2353,9 @@ fn main() {
                 if args[i] == "--" {
                     sep = Some(i + 1);
                     break;
+                } else if args[i] == "--help" || args[i] == "-h" {
+                    mcp_config_usage();
+                    return;
                 } else if args[i] == "--client" && i + 1 < args.len() {
                     client = args[i + 1].as_str();
                     i += 2;
@@ -2385,16 +2410,15 @@ fn main() {
 
             let (command, mut proxy_args): (&str, Vec<String>) = match bin_mode {
                 "cowrie" => ("cowrie", vec!["mcp-proxy".to_string()]),
-                "npx" => (
-                    "npx",
-                    vec![
-                        "-y".to_string(),
-                        "cowrie-ai".to_string(),
-                        "mcp-proxy".to_string(),
-                    ],
-                ),
+                "npx" => {
+                    eprintln!(
+                        "Error: `--bin npx` is disabled while npm package `cowrie-ai` is unpublished (registry returns 404). \
+                         Use `--bin cowrie` (installed via `pip install cowrie-ai`) or build `wasm/` from source."
+                    );
+                    process::exit(2);
+                }
                 other => {
-                    eprintln!("Unknown --bin '{}' (expected cowrie|npx)", other);
+                    eprintln!("Unknown --bin '{}' (expected cowrie)", other);
                     process::exit(2);
                 }
             };
@@ -2981,8 +3005,12 @@ fn main() {
         }
 
         "verify-bundle" => {
+            if args[2..].iter().any(|a| a == "--help" || a == "-h") {
+                verify_bundle_usage();
+                return;
+            }
             if args.len() < 4 {
-                usage();
+                verify_bundle_usage();
                 process::exit(1);
             }
             let bundle_path = &args[2];
@@ -3156,6 +3184,9 @@ fn main() {
                 if args[i] == "--" {
                     sep = Some(i + 1);
                     break;
+                } else if args[i] == "--help" || args[i] == "-h" {
+                    mcp_proxy_usage();
+                    return;
                 } else if args[i] == "--mode" && i + 1 < args.len() {
                     mode = match args[i + 1].as_str() {
                         "enforce" => ProxyMode::Enforce,
