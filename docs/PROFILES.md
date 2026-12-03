@@ -2,7 +2,7 @@
 
 Empirical benchmarking across `32K–250K` contexts, dense and MoE models (`8B` to `110.5B`), and local `btrfs` vs cloud `overlayfs`/`/dev/shm` filesystems showed that **edge workstations** and **single-node multi-tenant cloud servers** have opposite I/O, caching, and latency regimes.
 
-Cowrie `v1.3.1` (`pip install cowrie-ai==1.3.1`; [GitHub Release `v1.3.1`](https://github.com/Neumenon/cowrie/releases/tag/v1.3.1)) ships one shared canonical core (`COWR`, `0x80` taint, Capability V2, Autonomy Leases `COWRIE_LEASE_V1`, fail-closed `verify_hash=True`, `A2-Split`, `S3` capsules) with two explicit deployment presets in `cowrie.profiles`: **Profile E (Edge)** and **Profile C (Cloud)**.
+Cowrie `v1.3.1` (`pip install cowrie-ai==1.3.1`; [GitHub Release `v1.3.1`](https://github.com/OmenWorks/cowrie/releases/tag/v1.3.1)) ships one shared canonical core (`COWR`, `0x80` taint, Capability V2, Autonomy Leases `COWRIE_LEASE_V1`, fail-closed `verify_hash=True`, `A2-Split`, `S3` capsules) with two explicit deployment presets in `cowrie.profiles`: **Profile E (Edge)** and **Profile C (Cloud)**.
 
 - **`A2-Split` (both profiles):** `98.2%–100.0%` syntactic KV hit (`85.1%–99.1%` with volatile `request_ts` trailer split) across 5 models, `0 B` KV written, `0` extra turns ([`receipt_exp_b2_a2_multi_engine.json`](../receipts/receipt_exp_b2_a2_multi_engine.json), [`receipt_exp_a3_canonical_prefix.json`](../receipts/receipt_exp_a3_canonical_prefix.json)).
 - **Profile E StatePages (`32K–250K`, RTX 3090 `llama.cpp`):** `12.1× → 59.0×` cold E2E-64, `73×` warm (`100%` parity).

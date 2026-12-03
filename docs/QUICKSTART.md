@@ -6,7 +6,7 @@ Install Cowrie (`cowrie-ai`) and verify the bundled native Rust core (`libcowrie
 
 ## 1. Install
 
-**`cowrie-ai==1.3.1` is published on PyPI** (Apache-2.0, sdist + `manylinux_2_39_x86_64` wheel) and on [GitHub Releases (`v1.3.1`)](https://github.com/Neumenon/cowrie/releases/tag/v1.3.1):
+**`cowrie-ai==1.3.1` is published on PyPI** (Apache-2.0, sdist + `manylinux_2_39_x86_64` wheel) and on [GitHub Releases (`v1.3.1`)](https://github.com/OmenWorks/cowrie/releases/tag/v1.3.1):
 
 ```bash
 pip install cowrie-ai==1.3.1

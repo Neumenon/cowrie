@@ -8,7 +8,7 @@ Cache expensive text-encoder passes (`UMT5-XXL`, `T5-XXL`, `Qwen3`, `CLIP`) acro
 pip install cowrie-ai==1.3.0
 ```
 
-Release assets: [GitHub Release `v1.3.0`](https://github.com/Neumenon/cowrie/releases/tag/v1.3.0).
+Release assets: [GitHub Release `v1.3.0`](https://github.com/OmenWorks/cowrie/releases/tag/v1.3.0).
 
 ## 3-Line Integration
 

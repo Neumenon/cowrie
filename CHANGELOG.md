@@ -20,7 +20,7 @@ All notable changes to Cowrie (`cowrie-ai`) are documented in this file.
 ## [1.3.0] — 2026-11-30 *(Superseded by `v1.3.1`)*
 
 ### Distribution & Packaging
-- **PyPI & GitHub Release:** Published **`cowrie-ai==1.3.0`** on PyPI (later yanked in favor of `1.3.1`) and [GitHub Release `v1.3.0`](https://github.com/Neumenon/cowrie/releases/tag/v1.3.0) (`Apache-2.0`). npm `cowrie-ai` and crates.io `cowrie-core`/`cowrie-cli` are not yet published (build from source).
+- **PyPI & GitHub Release:** Published **`cowrie-ai==1.3.0`** on PyPI (later yanked in favor of `1.3.1`) and [GitHub Release `v1.3.0`](https://github.com/OmenWorks/cowrie/releases/tag/v1.3.0) (`Apache-2.0`). npm `cowrie-ai` and crates.io `cowrie-core`/`cowrie-cli` are not yet published (build from source).
 
 ### Architecture & Scale Inversion (32K–250K & Big/MoE)
 - **Profile E (Edge) / Profile C (Cloud) Split (`python/cowrie/profiles.py`, `docs/PROFILES.md`):** Separated local workstation and single-node multi-tenant cloud serving into explicit, immutable presets sharing one canonical core.

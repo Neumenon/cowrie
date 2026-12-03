@@ -73,7 +73,7 @@ def main() -> int:
         ep_txt = zf.read(f"cowrie_ai-{EXPECTED_VERSION}.dist-info/entry_points.txt").decode("utf-8")
         assert "[vllm.general_plugins]" in ep_txt and "cowrie_kv_connector" in ep_txt
         meta_txt = zf.read(f"cowrie_ai-{EXPECTED_VERSION}.dist-info/METADATA").decode("utf-8")
-        assert f"https://raw.githubusercontent.com/Neumenon/cowrie/v{EXPECTED_VERSION}/docs/assets/cowrie-banner-dark.svg" in meta_txt
+        assert f"https://raw.githubusercontent.com/OmenWorks/cowrie/v{EXPECTED_VERSION}/docs/assets/cowrie-banner-dark.svg" in meta_txt
         assert 'src="docs/assets/' not in meta_txt and 'href="SPEC.md"' not in meta_txt and "(docs/" not in meta_txt
 
     # 3. Inspect sdist contents

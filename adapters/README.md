@@ -2,7 +2,7 @@
 
 Runtime adapters connecting one zero-dependency Rust/WASM core (`libcowrie_core`, `cowrie` CLI, `cowrie_core.wasm`) into inference engines, agent frameworks, creative pipelines, vector stores, and edge platforms.
 
-> **Install (`v1.3.1`):** **`cowrie-ai==1.3.1` is published on PyPI** (`pip install cowrie-ai==1.3.1`, sdist + `manylinux_2_39_x86_64` wheel) and on [GitHub Releases (`v1.3.1`)](https://github.com/Neumenon/cowrie/releases/tag/v1.3.1). npm `cowrie-ai` and crates.io `cowrie-core`/`cowrie-cli` are **not published** — build those targets from source with `make wasm` / `cargo build --release`.
+> **Install (`v1.3.1`):** **`cowrie-ai==1.3.1` is published on PyPI** (`pip install cowrie-ai==1.3.1`, sdist + `manylinux_2_39_x86_64` wheel) and on [GitHub Releases (`v1.3.1`)](https://github.com/OmenWorks/cowrie/releases/tag/v1.3.1). npm `cowrie-ai` and crates.io `cowrie-core`/`cowrie-cli` are **not published** — build those targets from source with `make wasm` / `cargo build --release`.
 
 ## Quick Matrix
 

@@ -24,9 +24,9 @@ dependencies = []
 
 [project.urls]
 Homepage = "https://omenworks.dev/"
-Repository = "https://github.com/Neumenon/cowrie"
-Documentation = "https://github.com/Neumenon/cowrie/blob/v1.3.1/docs/QUICKSTART.md"
-Changelog = "https://github.com/Neumenon/cowrie/blob/v1.3.1/CHANGELOG.md"
+Repository = "https://github.com/OmenWorks/cowrie"
+Documentation = "https://github.com/OmenWorks/cowrie/blob/v1.3.1/docs/QUICKSTART.md"
+Changelog = "https://github.com/OmenWorks/cowrie/blob/v1.3.1/CHANGELOG.md"
 
 [project.optional-dependencies]
 vllm = ["torch>=2.2", "vllm>=0.15.0"]

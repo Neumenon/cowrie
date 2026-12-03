@@ -7,7 +7,7 @@ authors:
     given-names: Femi
     affiliation: OmenWorks
     website: "https://femiadeniran.com"
-repository-code: "https://github.com/Neumenon/cowrie"
+repository-code: "https://github.com/OmenWorks/cowrie"
 url: "https://omenworks.dev"
 license: Apache-2.0
 version: "1.3.1"

@@ -1,6 +1,6 @@
 # Cookbook: LanceDB → Cowrie Sealed MCP Frame (`v1.3.0`)
 
-Install Cowrie (`v1.3.0`, [GitHub Release `v1.3.0`](https://github.com/Neumenon/cowrie/releases/tag/v1.3.0)):
+Install Cowrie (`v1.3.0`, [GitHub Release `v1.3.0`](https://github.com/OmenWorks/cowrie/releases/tag/v1.3.0)):
 
 ```bash
 pip install cowrie-ai==1.3.0

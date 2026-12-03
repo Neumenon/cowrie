@@ -9,7 +9,7 @@ pip install cowrie-ai==1.3.0
 ln -s "$(pwd)/adapters/comfyui" /path/to/ComfyUI/custom_nodes/cowrie-comfyui
 ```
 
-Published on PyPI (`cowrie-ai==1.3.0`) and [GitHub Releases (`v1.3.0`)](https://github.com/Neumenon/cowrie/releases/tag/v1.3.0).
+Published on PyPI (`cowrie-ai==1.3.0`) and [GitHub Releases (`v1.3.0`)](https://github.com/OmenWorks/cowrie/releases/tag/v1.3.0).
 
 ## Nodes Included
 

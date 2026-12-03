@@ -10,7 +10,7 @@
 
 <p align="center">
   <a href="https://omenworks.dev/"><strong>omenworks.dev</strong></a> &nbsp;&middot;&nbsp;
-  <a href="https://github.com/Neumenon/cowrie/releases/tag/v1.3.1">Release v1.3.1</a> &nbsp;&middot;&nbsp;
+  <a href="https://github.com/OmenWorks/cowrie/releases/tag/v1.3.1">Release v1.3.1</a> &nbsp;&middot;&nbsp;
   <a href="https://omenworks.dev/benchmarks">Benchmarks &amp; Receipts</a> &nbsp;&middot;&nbsp;
   <a href="SPEC.md">Wire Spec</a> &nbsp;&middot;&nbsp;
   <a href="docs/PROFILES.md">Profiles (E/C)</a> &nbsp;&middot;&nbsp;
@@ -25,7 +25,7 @@
 
 **16 KB-aligned content-addressed binary container, verified KV StatePages (vLLM V4 / `llama.cpp`), `S3` semantic capsules, Capability V2 provenance runtime, Autonomy Leases (`COWRIE_LEASE_V1`), and offline `cowrie verify-bundle` auditor — one zero-dependency Rust/WASM core split cleanly into Edge (`Profile E`) and Cloud (`Profile C`).**
 
-> **Package & publish note:** **`cowrie-ai==1.3.1` is published on PyPI** (Apache-2.0, sdist + `manylinux_2_39_x86_64` wheel; older Linux glibc, `aarch64`, macOS, and Windows install cleanly from the sdist with Rust `cargo` installed) and on [GitHub Releases (`v1.3.1`)](https://github.com/Neumenon/cowrie/releases/tag/v1.3.1): install with `pip install cowrie-ai==1.3.1`. The npm `cowrie-ai` package and crates.io `cowrie-core`/`cowrie-cli` are **not published** — build from source for those. Do **not** install bare `cowrie` (unrelated SSH/Telnet honeypot) or retired legacy packages (`Neumenon/cowrie-legacy` codec).
+> **Package & publish note:** **`cowrie-ai==1.3.1` is published on PyPI** (Apache-2.0, sdist + `manylinux_2_39_x86_64` wheel; older Linux glibc, `aarch64`, macOS, and Windows install cleanly from the sdist with Rust `cargo` installed) and on [GitHub Releases (`v1.3.1`)](https://github.com/OmenWorks/cowrie/releases/tag/v1.3.1): install with `pip install cowrie-ai==1.3.1`. The npm `cowrie-ai` package and crates.io `cowrie-core`/`cowrie-cli` are **not published** — build from source for those. Do **not** install bare `cowrie` (unrelated SSH/Telnet honeypot) or retired legacy packages (`Neumenon/cowrie-legacy` codec).
 
 ---
 
@@ -94,7 +94,7 @@ An independent three-reviewer source audit reviewed `v1.3.0` line by line agains
 - **WASM & Binary Receipt (`v1.3.1`):** [`receipts/receipt_v1_3_wasm_and_binaries.json`](receipts/receipt_v1_3_wasm_and_binaries.json) — `135.2 KiB` gzipped zero-import `cowrie_core.wasm`, Node v22 timings (`0.98 ms` cold / `0.42 ms` warm median instantiate, `1.91 µs` verify+CID), native `.so` & CLI hashes
 - **Formal & Differential Verification:** [`docs/laws-plain-english.md`](docs/laws-plain-english.md) · [`formal/README.md`](formal/README.md) (**40 Lean 4 theorems**, 26 Lean kernel mutants + 16 constructive refutations, 18 bugs `F1`–`F18` fixed in [`formal/AUDIT.md`](formal/AUDIT.md)) · [`harness/PHASE2.md`](harness/PHASE2.md) (**753-case differential harness** + 4 `cargo-fuzz` targets) · [`harness/FINDINGS.md`](harness/FINDINGS.md)
 - **Long-Form Report & Executive Summary:** [`reports/COWRIE-BOOK.md`](reports/COWRIE-BOOK.md) · [`reports/FINAL-SUMMARY.md`](reports/FINAL-SUMMARY.md) · [`CHANGELOG.md`](CHANGELOG.md)
-- **Citation & Release:** [`CITATION.cff`](CITATION.cff) · [GitHub Release `v1.3.1`](https://github.com/Neumenon/cowrie/releases/tag/v1.3.1)
+- **Citation & Release:** [`CITATION.cff`](CITATION.cff) · [GitHub Release `v1.3.1`](https://github.com/OmenWorks/cowrie/releases/tag/v1.3.1)
 
 ---
 
@@ -106,7 +106,7 @@ cowrie --help
 python3 -c "import cowrie; print(cowrie.__version__)"
 ```
 
-Release sdist and `manylinux_2_39_x86_64` wheel assets are published on [PyPI (`cowrie-ai==1.3.1`)](https://pypi.org/project/cowrie-ai/1.3.1/) and [GitHub Releases (`v1.3.1`)](https://github.com/Neumenon/cowrie/releases/tag/v1.3.1). On older Linux glibc (`< 2.39`), `aarch64`, macOS, or Windows, `pip install cowrie-ai==1.3.1` builds automatically from the sdist (requires Rust `cargo`, compiles offline in `<10 s` with zero external crates). npm `cowrie-ai` and crates.io `cowrie-core`/`cowrie-cli` are not published; build those targets from source below.
+Release sdist and `manylinux_2_39_x86_64` wheel assets are published on [PyPI (`cowrie-ai==1.3.1`)](https://pypi.org/project/cowrie-ai/1.3.1/) and [GitHub Releases (`v1.3.1`)](https://github.com/OmenWorks/cowrie/releases/tag/v1.3.1). On older Linux glibc (`< 2.39`), `aarch64`, macOS, or Windows, `pip install cowrie-ai==1.3.1` builds automatically from the sdist (requires Rust `cargo`, compiles offline in `<10 s` with zero external crates). npm `cowrie-ai` and crates.io `cowrie-core`/`cowrie-cli` are not published; build those targets from source below.
 
 ### Build From Source & Run All Test Suites
 Builds default to `/tmp/cowrie-cargo-target` so the source tree stays clean:

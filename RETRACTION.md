@@ -2,7 +2,7 @@
 
 **Date:** 2026-11-30  
 **Scope:** Earlier `v1.2.0` README, roadmap, and site copy published on 2026-11-27 / 2026-11-28 (pre-`v1.3.0` reframe)  
-**Repository:** `Neumenon/cowrie`
+**Repository:** `OmenWorks/cowrie`
 
 This file places Cowrie's own falsification and security-scope corrections in the public repository record alongside the benchmark receipts that produced them.
 
